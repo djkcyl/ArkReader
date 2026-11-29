@@ -1,3 +1,5 @@
+import { WebEnvironmentError } from './browser-support';
+
 interface RequestData {
   path: string;
   method: string;
@@ -18,13 +20,33 @@ interface Status {
 }
 
 export async function prepareWebApplication(report: (message: string) => void): Promise<boolean> {
-  if (!('serviceWorker' in navigator)) throw Error('请通过 HTTPS 或 localhost 打开网页版。');
+  if (location.protocol === 'file:') throw new WebEnvironmentError('file', '本地文件入口');
+  if (!window.isSecureContext) throw new WebEnvironmentError('connection', '需要安全上下文');
+  if (!globalThis.crypto?.subtle) throw new WebEnvironmentError('unsupported', 'Web Crypto');
+  let workers: ServiceWorkerContainer;
+  try {
+    workers = navigator.serviceWorker;
+  } catch {
+    throw new WebEnvironmentError('restricted', 'Service Worker 访问受限');
+  }
+  if (typeof workers?.register !== 'function')
+    throw new WebEnvironmentError('unsupported', 'Service Worker 不可用');
   const base = new URL('./', location.href);
   report('正在检查网页更新…');
-  const registration = await navigator.serviceWorker.register(new URL('sw.js', base), {
-    scope: base.pathname,
-    updateViaCache: 'none',
-  });
+  let registration: ServiceWorkerRegistration;
+  try {
+    registration = await workers.register(new URL('sw.js', base), {
+      scope: base.pathname,
+      updateViaCache: 'none',
+    });
+  } catch (error) {
+    if (
+      error instanceof DOMException &&
+      ['SecurityError', 'NotAllowedError', 'InvalidStateError'].includes(error.name)
+    )
+      throw new WebEnvironmentError('restricted', 'Service Worker 注册受限');
+    throw error;
+  }
   await registration.update().catch(() => {});
   const candidate = registration.installing ?? registration.waiting ?? registration.active;
   if (candidate && !['activated', 'redundant'].includes(candidate.state)) {
@@ -42,14 +64,14 @@ export async function prepareWebApplication(report: (message: string) => void): 
   if (candidate?.state === 'redundant') throw Error('网页更新未完成，请稍后重试。');
   const active = registration.active;
   if (!active) throw Error('网页程序未能准备完成，请重试。');
-  if (navigator.serviceWorker.controller !== active)
+  if (workers.controller !== active)
     await new Promise<void>((resolve) => {
       const controlled = () => {
-        if (navigator.serviceWorker.controller !== active) return;
-        navigator.serviceWorker.removeEventListener('controllerchange', controlled);
+        if (workers.controller !== active) return;
+        workers.removeEventListener('controllerchange', controlled);
         resolve();
       };
-      navigator.serviceWorker.addEventListener('controllerchange', controlled);
+      workers.addEventListener('controllerchange', controlled);
       controlled();
     });
   const response = await fetch(new URL('build.json', base));

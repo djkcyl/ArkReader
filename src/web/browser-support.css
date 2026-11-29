@@ -1,0 +1,101 @@
+.browser-help {
+  margin: 18px 0;
+  padding: 18px 20px;
+  border-left: 3px solid #008fbe;
+  background: #dce5e9;
+  color: #34434b;
+  font:
+    14px/1.7 'Segoe UI',
+    'Microsoft YaHei',
+    sans-serif;
+}
+.browser-help h2 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.browser-help ol {
+  margin: 0;
+  padding-left: 22px;
+}
+.browser-help p {
+  margin: 10px 0;
+}
+.browser-help-actions {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+.browser-help .browser-help-link {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: 1px solid #a9b5bc;
+  border-radius: 0;
+  padding: 10px;
+  background: #f8fafb;
+  color: #34434b;
+  font:
+    16px/1.4 'Segoe UI',
+    sans-serif;
+}
+.browser-help .browser-help-copy {
+  flex: none;
+  min-height: 44px;
+  padding: 10px 18px;
+  border: 1px solid #008fbe;
+  border-radius: 0;
+  background: #008fbe;
+  color: white;
+  font: inherit;
+}
+.browser-help a {
+  color: #006f98;
+}
+.browser-help .browser-help-feedback:empty {
+  display: none;
+}
+.browser-help details {
+  margin-top: 14px;
+  font-size: 12px;
+  color: #65747c;
+}
+body.startup-page.web-app[data-browser-help] #startup-root > main {
+  justify-content: flex-start;
+  overflow-y: auto;
+}
+body.startup-page.web-app[data-browser-help] .startup-brand {
+  margin: 0 auto;
+  padding: 12px 0;
+}
+body.startup-page.web-app[data-browser-help] .brand-word {
+  font-size: clamp(28px, 4vw, 52px);
+}
+body.startup-page.web-app[data-browser-help]
+  :is(
+    .brand-rule,
+    .brand-chinese,
+    .startup-edition,
+    #startup-steps,
+    #startup-progress,
+    #percent,
+    #current-resource,
+    .startup-transfer-row,
+    .startup-symbol
+  ) {
+  display: none;
+}
+body.startup-page.web-app[data-browser-help] .startup-loading {
+  width: min(720px, 100%);
+}
+body.startup-page.web-app[data-browser-help] .startup-status-row {
+  margin-top: 14px;
+}
+@media (max-width: 600px) {
+  .browser-help-actions {
+    flex-direction: column;
+  }
+}

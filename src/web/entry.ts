@@ -1,11 +1,13 @@
 import { installWebBridge, prepareWebApplication } from './bridge';
 import { EntryShell } from './entry-shell';
+import { WebEnvironmentError, browserHelp, checkPlaybackEnvironment } from './browser-support';
 
 document.body.classList.add('web-app');
 document.getElementById('quit')!.hidden = true;
 async function boot() {
   let shell: EntryShell | undefined;
   let softwareReady = false;
+  let failure: { message: string; environment?: WebEnvironmentError } | undefined;
   const downloads = new URLSearchParams(location.search).get('page') === 'downloads';
   if (downloads) shell = new EntryShell();
   const entry = document.querySelector<HTMLAnchorElement>('.startup-download')!;
@@ -14,6 +16,7 @@ async function boot() {
     shell ??= new EntryShell();
     if (softwareReady) shell.ready();
     shell.show('downloads');
+    if (failure) shell.fail(failure.message, failure.environment);
   };
   const status = (message: string) => {
     document.getElementById('status')!.textContent = message;
@@ -24,19 +27,29 @@ async function boot() {
     softwareReady = true;
     shell?.ready();
     if (downloads) await shell!.resourcesRequested;
-    if (typeof AudioContext === 'undefined')
-      throw Error('当前浏览器无法播放声音，请更新或更换浏览器。');
+    checkPlaybackEnvironment();
     status('正在打开资料库…');
     await installWebBridge();
     await import('../app/startup');
   } catch (error) {
     const message = String(error).replace(/^Error: /, '');
-    document.body.dataset.state = 'error';
-    document.getElementById('startup-heading')!.textContent = '暂时无法启动';
-    status(message);
-    shell?.fail(message);
+    const environment = error instanceof WebEnvironmentError ? error : undefined;
+    failure = { message: error instanceof Error ? error.message : message, environment };
+    document.body.dataset.state = 'failed';
+    document.getElementById('startup-heading')!.textContent = environment?.title ?? '暂时无法启动';
+    status(failure.message);
+    document.querySelector('.startup-bottom > p')!.textContent = environment
+      ? '换用支持的浏览器或打开方式后，再访问上面的链接。'
+      : '处理上面的提示后，可以重试。';
+    if (environment) {
+      document.body.dataset.browserHelp = '';
+      document.querySelector('.startup-kicker')!.textContent = 'BROWSER SUPPORT';
+      document.getElementById('startup-details')!.before(browserHelp(environment));
+    }
+    shell?.fail(failure.message, environment);
     const retry = document.getElementById('retry')!;
     retry.hidden = false;
+    retry.textContent = environment ? '重新检查' : '重试';
     retry.onclick = () => location.reload();
   }
 }

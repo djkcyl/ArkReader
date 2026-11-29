@@ -5,7 +5,8 @@
   color: #a8bac3;
   line-height: 1.5;
 }
-body.web-entry-shell .app-scrollbar-thumb {
+body.web-entry-shell .app-scrollbar-thumb,
+body.web-app.startup-page:not(.native-skin) .app-scrollbar-thumb {
   background: #a5c0cd;
 }
 body.web-entry-shell .brand button {

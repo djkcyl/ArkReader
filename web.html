@@ -4,11 +4,26 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <script>
+      if (
+        location.protocol === 'http:' &&
+        location.hostname === 'ar.aunly.cn' &&
+        (!location.port || location.port === '80')
+      ) {
+        const secure = new URL(location.href);
+        secure.protocol = 'https:';
+        secure.port = '';
+        location.replace(secure.href);
+      }
       if (new URLSearchParams(location.search).get('page') === 'downloads')
         document.documentElement.dataset.downloadEntry = '';
-      document.addEventListener('contextmenu', (event) => event.preventDefault(), {
-        capture: true,
-      });
+      document.addEventListener(
+        'contextmenu',
+        (event) => {
+          if (event.target instanceof Element && event.target.closest('.browser-help-link')) return;
+          event.preventDefault();
+        },
+        { capture: true },
+      );
     </script>
     <style>
       html[data-download-entry] #startup-root {

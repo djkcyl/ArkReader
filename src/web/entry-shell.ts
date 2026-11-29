@@ -15,6 +15,7 @@ import '../app/library-layout.css';
 import '../app/native-application.css';
 import '../app/mobile.css';
 import './entry-shell.css';
+import { browserHelp, type WebEnvironmentError } from './browser-support';
 
 export class EntryShell {
   private rail = createApplicationRail();
@@ -24,6 +25,7 @@ export class EntryShell {
   private status = document.createElement('p');
   private retry = document.createElement('button');
   private events = new AbortController();
+  private help?: HTMLElement;
   private requestResources!: () => void;
   readonly resourcesRequested = new Promise<void>((resolve) => {
     this.requestResources = resolve;
@@ -89,8 +91,14 @@ export class EntryShell {
     this.downloads.setReady(true);
     this.update('');
   }
-  fail(message: string): void {
-    this.update(message);
+  fail(message: string, environment?: WebEnvironmentError): void {
+    this.update(environment ? environment.title : message);
     this.retry.hidden = false;
+    this.retry.textContent = environment ? '重新检查' : '重试';
+    this.help?.remove();
+    if (environment) {
+      this.help = browserHelp(environment);
+      this.downloads.root.querySelector('.download-intro')!.after(this.help);
+    }
   }
 }
