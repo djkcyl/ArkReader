@@ -31,7 +31,7 @@ import { fitStageDialog, stagePoint } from './player/stage-geometry';
 import { FloatingProgress } from './player/floating-progress';
 import { requirePackResources } from './core/pack-resources';
 import './player/page-frame.css';
-import { isNative, isMobile, isWeb, setDesktopPlaying } from './app/platform';
+import { desktop, isNative, isMobile, isWeb, setDesktopPlaying } from './app/platform';
 import { mountMobilePlatform } from './app/mobile';
 import { mountDesktopShell } from './app/desktop-shell';
 import { ResumePrompt } from './app/resume-prompt';
@@ -716,6 +716,8 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
       if (!sound) throw new Error('影片音轨未能准备完成');
       soundtracks.set(asset.url, sound);
     }
+    const preloadLocalMovie = isNative && !isMobile && (await desktop.info()).platform === 'linux';
+    signal.throwIfAborted();
     const restoringAudio = new RestoringAudio(newAudio, () => newPlayer?.time ?? player?.time ?? 0),
       restoringVideo = new RestoringVideo(
         new StoryVideo(
@@ -725,6 +727,7 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
             (newPlayer ?? player)?.setPaused(true);
           },
           (url) => soundtracks.get(url),
+          preloadLocalMovie,
         ),
         () => newPlayer?.scheduler.index !== target?.commandIndex,
       );

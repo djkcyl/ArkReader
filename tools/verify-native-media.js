@@ -65,7 +65,12 @@ void (async () => {
       video.addEventListener('error', failed);
       try {
         phase = id + ': play';
-        await until(() => error || video.currentTime > 1, 'Movie did not play');
+        await until(
+          () =>
+            error ||
+            (video.currentTime > 1 && player.video?.phase === 'playing' && player.video.alpha > 0),
+          'Movie did not play',
+        );
         check(!error, error);
         player.setPaused(true);
         await until(() => video.paused, 'Movie did not enter pause');
@@ -127,6 +132,29 @@ void (async () => {
           audioRms: peak,
           pixels: visible,
         });
+      } catch (error) {
+        await invoke('app_frontend_log', {
+          message:
+            'ARKREADER_MEDIA_STATE ' +
+            JSON.stringify({
+              phase,
+              playerPaused: player.paused,
+              videoPhase: player.video?.phase,
+              hidden: document.hidden,
+              readyState: video.readyState,
+              networkState: video.networkState,
+              paused: video.paused,
+              time: video.currentTime,
+              duration: video.duration,
+              audioState: audio.context.state,
+              audioTime: audio.context.currentTime,
+              buffered: Array.from({ length: video.buffered.length }, (_, i) => [
+                video.buffered.start(i),
+                video.buffered.end(i),
+              ]),
+            }),
+        });
+        throw error;
       } finally {
         video.removeEventListener('error', failed);
         player.host.video.video.node?.disconnect(analyser);

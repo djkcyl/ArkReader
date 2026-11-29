@@ -13,6 +13,8 @@ export class StoryVideo implements VideoPort {
   private node: MediaElementAudioSourceNode | null = null;
   private paused = false;
   private revision = 0;
+  private preloadTimer?: number;
+  private preloaded = false;
   private failed?: (message: string) => void;
   private sound?: AudioBuffer;
   private soundSource?: AudioBufferSourceNode;
@@ -23,6 +25,7 @@ export class StoryVideo implements VideoPort {
     private output: AudioNode,
     private blocked: () => void,
     private soundtrack: (url: string) => AudioBuffer | undefined = () => undefined,
+    private preloadLocalFile = false,
   ) {}
   play(url: string, started: () => void, ended: (error?: string) => void) {
     this.close();
@@ -62,6 +65,7 @@ export class StoryVideo implements VideoPort {
     };
     el.onerror = () => {
       if (this.frame === el) {
+        this.cancelPreload();
         this.stopSound();
         ended(el.error?.message || '影片解码失败');
       }
@@ -126,6 +130,30 @@ export class StoryVideo implements VideoPort {
   }
   private resume(el: HTMLVideoElement) {
     const revision = this.revision;
+    if (this.preloadLocalFile && !this.preloaded) {
+      // WebKitGTK can retain its buffering pause when a loopback download
+      // finishes during a PLAYING/PAUSED transition. These movies already
+      // exist locally: finish buffering before the first play request.
+      if (this.preloadTimer !== undefined) return;
+      const ready = () => {
+        if (revision !== this.revision || this.frame !== el || this.paused) return;
+        if (
+          el.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA ||
+          !Number.isFinite(el.duration) ||
+          el.duration <= 0 ||
+          !el.buffered.length ||
+          el.buffered.start(0) > 0.01 ||
+          el.buffered.end(el.buffered.length - 1) < el.duration - 0.01
+        )
+          return;
+        this.cancelPreload();
+        this.preloaded = true;
+        this.resume(el);
+      };
+      this.preloadTimer = window.setInterval(ready, 50);
+      ready();
+      return;
+    }
     void el.play().catch((e: Error) => {
       if (revision !== this.revision || this.frame !== el || this.paused || e.name === 'AbortError')
         return;
@@ -135,17 +163,25 @@ export class StoryVideo implements VideoPort {
       } else this.failed?.(e.message);
     });
   }
+  private cancelPreload() {
+    if (this.preloadTimer === undefined) return;
+    clearInterval(this.preloadTimer);
+    this.preloadTimer = undefined;
+  }
   pause(paused: boolean) {
     this.paused = paused;
     const el = this.frame;
     if (!el || el.ended) return;
     if (paused) {
+      this.cancelPreload();
       this.stopSound();
       el.pause();
     } else this.resume(el);
   }
   close() {
     ++this.revision;
+    this.cancelPreload();
+    this.preloaded = false;
     const el = this.frame;
     this.frame = null;
     this.needsGesture = false;
