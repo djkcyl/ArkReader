@@ -1,0 +1,550 @@
+.app-loading {
+  position: fixed;
+  inset: var(--app-content-inset);
+  z-index: 230;
+  display: grid;
+  place-items: center;
+  background: #172329c9;
+  backdrop-filter: blur(5px);
+  padding: 24px;
+  font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+.loading-card {
+  box-shadow: 0 24px 90px #0004;
+  min-width: 0;
+  width: min(760px, 100%);
+  max-height: calc(100dvh - 130px);
+  overflow: auto;
+  background: #eee url('/media/native-judge-dialog-bg.png') center / 100% 100%;
+  border: 0;
+  border-radius: 0;
+  padding: 30px 36px 32px;
+  color: #33393d;
+}
+.loading-kicker {
+  font-size: 10px;
+  letter-spacing: 2px;
+  color: #79949c;
+}
+.loading-card h2 {
+  font-weight: 600;
+  line-height: 1.6;
+  margin: 14px 0 25px;
+  overflow-wrap: anywhere;
+  font-size: 23px;
+}
+.load-steps {
+  display: flex;
+  list-style: none;
+  padding: 0;
+  margin: 0 0 22px;
+  gap: 6px;
+}
+.load-steps li {
+  flex: 1;
+  padding: 11px 0;
+  border-top: 3px solid #d7e0e3;
+  font-size: 11px;
+  color: #96a8af;
+}
+.load-steps .current {
+  border-color: #00a7dc;
+  color: #007b9f;
+}
+.load-steps .done {
+  color: #67858e;
+  border-color: #7fa0ac;
+}
+.load-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.load-status-row p {
+  font-size: 14px;
+}
+.load-status-row span {
+  font-size: 11px;
+  color: #91a1a8;
+  font-variant-numeric: tabular-nums;
+}
+.loading-card progress {
+  width: 100%;
+  height: 6px;
+  border: 0;
+  display: block;
+  border-radius: 0;
+  accent-color: #00abe3;
+}
+.loading-card progress::-webkit-progress-bar {
+  background: #dae4e5;
+  border-radius: 6px;
+}
+.loading-card progress::-webkit-progress-value {
+  background: #4d9292;
+  border-radius: 6px;
+}
+.loading-card #load-detail {
+  font-size: 12px;
+  color: #708b95;
+  min-height: 18px;
+}
+.loading-card #load-hint {
+  font-size: 12px;
+  color: #8d9fa6;
+  line-height: 1.8;
+  margin: 24px 0;
+}
+.load-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 25px;
+  gap: 26px;
+  padding-top: 10px;
+}
+.load-actions button {
+  border: 1px solid #aebfc7;
+  background: transparent;
+  color: #48636f;
+  border-radius: 5px;
+  font-size: 12px;
+  padding: 10px 18px;
+}
+.load-actions #load-retry {
+  background: #2c5864;
+  color: #fff;
+  border-color: #2c5864;
+}
+.load-failed #load-progress {
+  display: none;
+}
+.load-failed #load-message {
+  color: #9a5a3e;
+}
+.loading-card details {
+  font-size: 12px;
+  color: #7f6c5b;
+  line-height: 1.8;
+}
+.loading-card pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
+  font:
+    11px/1.7 Consolas,
+    monospace;
+}
+@media (max-width: 1000px) {
+  .loading-card {
+    padding: 28px;
+  }
+}
+@media (max-width: 700px) {
+  .app-loading {
+    padding: 14px;
+  }
+  .loading-card {
+    padding: 24px;
+    max-height: calc(100dvh - 75px);
+  }
+  .loading-card h2 {
+    font-size: 19px;
+  }
+  .load-steps li {
+    font-size: 10px;
+  }
+}
+.load-total-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 14px 0 9px;
+  font-size: 12px;
+  color: #55737e;
+}
+.load-total-heading strong {
+  font:
+    600 20px 'Segoe UI',
+    sans-serif;
+  color: #2c666d;
+  font-variant-numeric: tabular-nums;
+}
+#load-transfer-summary {
+  font-size: 11px;
+  color: #7c929b;
+  margin: 8px 0;
+}
+#load-transfers {
+  display: grid;
+  padding: 14px 0 4px;
+  border-top: 1px solid #d9e3e5;
+  margin-top: 14px;
+  grid-template-columns: 1fr;
+  gap: 12px;
+  padding-top: 12px;
+}
+.load-failed .load-total-heading,
+.load-failed #load-transfer-summary {
+  display: none;
+}
+@media (max-width: 700px) {
+  #load-transfers {
+    grid-template-columns: 1fr;
+  }
+}
+
+#load-resource {
+  font:
+    11px/1.7 Consolas,
+    'Microsoft YaHei',
+    sans-serif;
+  color: #79939d;
+  overflow-wrap: anywhere;
+  margin: 0 0 8px;
+}
+#load-resource:empty {
+  display: none;
+}
+.loading-card progress::-webkit-progress-bar {
+  border-radius: 0;
+  background: #b6bfc3;
+}
+.loading-card progress::-webkit-progress-value {
+  border-radius: 0;
+  background: #00abe3;
+}
+body.mobile-app #app-loading {
+  inset: 0;
+  width: 100%;
+  height: var(--mobile-height, 100dvh);
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  overflow: hidden;
+  background: #eee;
+  backdrop-filter: none;
+}
+body.mobile-app #app-loading::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: min(24vw, 260px);
+  background: url('/media/native-judge-dialog-bg.png') top center / 100% auto no-repeat;
+  mask-image: linear-gradient(#000, transparent);
+  pointer-events: none;
+}
+body.mobile-app #app-loading .loading-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  min-height: 0;
+  overflow: hidden;
+  padding: calc(var(--safe-top, 0px) + 24px) calc(var(--safe-right, 0px) + 24px)
+    calc(var(--safe-bottom, 0px) + 18px) calc(var(--safe-left, 0px) + 24px);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+body.mobile-app #app-loading .loading-content {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  flex: 1;
+  min-height: 0;
+  gap: 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-bottom: 12px;
+}
+body.mobile-app #app-loading :is(.loading-heading, .loading-status) {
+  flex: none;
+  min-width: 0;
+}
+body.mobile-app #app-loading h2 {
+  font-size: clamp(20px, 5vw, 28px);
+  line-height: 1.4;
+  margin-block: 12px 24px;
+}
+body.mobile-app #app-loading .load-steps {
+  margin-bottom: 0;
+}
+body.mobile-app #app-loading .load-total-heading strong {
+  font-size: 32px;
+}
+body.mobile-app #app-loading .load-actions {
+  flex: none;
+  margin: 0;
+  padding-top: 16px;
+  gap: 16px;
+  --ark-control-height: 44px;
+  --ark-control-min: 112px;
+}
+body.mobile-app #app-loading #load-transfers {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+}
+@media (max-height: 500px) {
+  body.mobile-app #app-loading .loading-card {
+    padding: calc(var(--safe-top, 0px) + 12px) calc(var(--safe-right, 0px) + 20px)
+      calc(var(--safe-bottom, 0px) + 10px) calc(var(--safe-left, 0px) + 20px);
+  }
+  body.mobile-app #app-loading h2 {
+    margin-block: 8px 12px;
+    font-size: 20px;
+  }
+  body.mobile-app #app-loading .loading-content {
+    gap: 16px;
+  }
+  body.mobile-app #app-loading .load-actions {
+    padding-top: 10px;
+  }
+}
+@media (orientation: landscape) and (min-width: 600px) {
+  body.mobile-app #app-loading .loading-content {
+    display: grid;
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+    align-items: start;
+    gap: 24px;
+  }
+  body.mobile-app #app-loading .load-status-row p {
+    margin: 0;
+  }
+  body.mobile-app #app-loading :is(#load-detail, #load-transfer-summary) {
+    margin: 6px 0;
+  }
+  body.mobile-app #app-loading .load-total-heading {
+    margin-top: 8px;
+  }
+  body.mobile-app #app-loading .load-total-heading strong {
+    font-size: 26px;
+  }
+  body.mobile-app #app-loading #load-transfers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 16px;
+    margin-top: 10px;
+    padding-top: 10px;
+  }
+  body.mobile-app #app-loading .load-transfer {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+.app-loading.loading-fullscreen {
+  inset: 0;
+  margin: 0;
+  border: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+}
+.app-loading.loading-fullscreen::backdrop {
+  background: transparent;
+  pointer-events: none;
+}
+
+/* The catalog and its player share the same content frame and loading artwork. */
+body #app-loading.loading-native {
+  inset: var(--app-content-inset);
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  overflow: hidden;
+  background: #101313 url('/media/native-catalog-loading.png') center / 100% 100% no-repeat;
+  backdrop-filter: none;
+}
+body #app-loading.loading-native::before {
+  display: none;
+}
+body #app-loading.loading-native .loading-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+  margin: 0;
+  padding: 76px clamp(24px, 4vw, 72px) 24px;
+  overflow: hidden;
+  background: linear-gradient(transparent 45%, #05080ac9);
+  border: 0;
+  box-shadow: none;
+  color: #fff;
+}
+body #app-loading.loading-native .loading-content {
+  display: block;
+  flex: 0 1 auto;
+  overflow: visible;
+  padding: 0;
+  min-height: 0;
+}
+body #app-loading.loading-native :is(.loading-kicker, .load-steps, .load-total-heading > span) {
+  display: none;
+}
+body #app-loading.loading-native h2 {
+  margin: 0 0 12px;
+  font-size: clamp(16px, 2vw, 22px);
+  line-height: 1.5;
+  font-weight: 400;
+  color: #fff;
+}
+body #app-loading.loading-native .loading-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 18px;
+}
+body #app-loading.loading-native :is(.load-status-row, .load-total-heading, #load-progress) {
+  margin: 0;
+}
+body #app-loading.loading-native .load-status-row {
+  grid-column: 1;
+  min-width: 0;
+}
+body #app-loading.loading-native .load-status-row p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+body #app-loading.loading-native .load-total-heading {
+  grid-column: 2;
+  grid-row: 1;
+}
+body #app-loading.loading-native .load-total-heading strong {
+  color: white;
+  font-size: 22px;
+}
+body
+  #app-loading.loading-native
+  :is(
+    #load-progress,
+    #load-resource,
+    #load-detail,
+    #load-transfer-summary,
+    #load-transfers,
+    #load-hint,
+    #load-error-details
+  ) {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #d4dce0;
+}
+body #app-loading.loading-native #load-resource:empty {
+  display: none;
+}
+body #app-loading.loading-native #load-resource {
+  font:
+    12px/1.6 'Segoe UI',
+    'Microsoft YaHei',
+    sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body #app-loading.loading-native #load-transfers {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-color: #ffffff30;
+  padding: 10px 0 0;
+  gap: 8px 24px;
+}
+body #app-loading.loading-native .load-transfer {
+  color: #d4dce0;
+  font-size: 11px;
+  gap: 3px 10px;
+}
+body #app-loading.loading-native.load-failed .loading-content {
+  overflow-y: auto;
+}
+body #app-loading.loading-native progress {
+  height: 4px;
+}
+body #app-loading.loading-native .load-actions {
+  position: absolute;
+  inset: 18px auto auto 24px;
+  display: flex;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+}
+body #app-loading.loading-native .load-actions button {
+  color: #fff;
+  background-color: #24292dcc;
+  border-radius: 0;
+}
+body #app-loading.loading-native.loading-fullscreen {
+  inset: 0;
+}
+body.mobile-app #app-loading.loading-native.loading-fullscreen:not(.loading-native-rotated) {
+  inset: var(--app-content-inset);
+}
+body #app-loading.loading-native.loading-native-rotated {
+  inset: auto;
+  left: var(--load-frame-left);
+  top: var(--load-frame-top);
+  width: var(--load-frame-width);
+  height: var(--load-frame-height);
+  transform-origin: 0 0;
+  transform: rotate(90deg);
+}
+body #app-loading.loading-native.loading-native-rotated .loading-card {
+  padding: 56px 24px 12px;
+}
+body #app-loading.loading-native.loading-native-rotated #load-transfers {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 16px;
+  padding-top: 5px;
+}
+@media (orientation: portrait) {
+  body.mobile-app #app-loading.loading-native {
+    background-size: auto 100%;
+  }
+}
+@media (max-width: 700px) {
+  body #app-loading.loading-native .loading-card {
+    padding: 76px 24px calc(var(--safe-bottom, 0px) + 20px);
+  }
+  body #app-loading.loading-native #load-transfers {
+    grid-template-columns: 1fr;
+  }
+  body #app-loading.loading-native .load-transfer {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+@media (max-height: 500px) {
+  body #app-loading.loading-native .loading-card {
+    padding: 56px 24px 12px;
+  }
+  body #app-loading.loading-native h2 {
+    margin-bottom: 5px;
+    font-size: 16px;
+  }
+  body #app-loading.loading-native .loading-status {
+    gap: 3px 12px;
+  }
+  body #app-loading.loading-native #load-transfers {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 16px;
+    padding-top: 5px;
+  }
+  body #app-loading.loading-native .load-transfer {
+    grid-template-columns: minmax(0, 1fr) auto;
+    font-size: 10px;
+    gap: 2px 8px;
+  }
+  body #app-loading.loading-native .load-actions {
+    top: 10px;
+  }
+}

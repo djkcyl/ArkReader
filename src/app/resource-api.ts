@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { isMobile, isNative } from './platform';
 export interface OperationStatus<T = unknown> {
   id: string;
-  kind: 'import' | 'prepare' | 'cache' | 'home-music';
+  kind: 'import' | 'prepare' | 'cache' | 'home-music' | 'catalog' | 'storage';
   state: 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
   running: boolean;
   phase: string;
@@ -89,15 +89,35 @@ export function waitForPoll(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-export async function prepareRemoteStory<T>(
-  story: string,
+const preparationLanes = [Promise.resolve(), Promise.resolve()];
+
+/** Keep foreground preparation ordered, including cancellation of the previous job. */
+export function prepareRemoteOperation<T>(
+  url: string,
+  body: unknown,
   signal: AbortSignal,
-  progress: (state: OperationStatus<T>) => void,
+  progress?: (state: OperationStatus<T>) => void,
+  background = false,
+): Promise<T> {
+  const lane = background ? 1 : 0;
+  const task = preparationLanes[lane].then(() => runPreparation<T>(url, body, signal, progress));
+  preparationLanes[lane] = task.then(
+    () => {},
+    () => {},
+  );
+  return task;
+}
+
+async function runPreparation<T>(
+  url: string,
+  body: unknown,
+  signal: AbortSignal,
+  progress?: (state: OperationStatus<T>) => void,
 ): Promise<T> {
   signal.throwIfAborted();
   // Obtain the ID even if the user leaves during this request, so that the
   // server's download/conversion task can always be cancelled explicitly.
-  const operation = await resourceRequest<OperationStatus<T>>('/api/prepare', { story });
+  const operation = await resourceRequest<OperationStatus<T>>(url, body);
   const cancel = () => {
     void resourceRequest(`/api/operations/${operation.id}/cancel`, {}).catch(() => {});
   };
@@ -105,22 +125,18 @@ export async function prepareRemoteStory<T>(
   try {
     if (signal.aborted) {
       cancel();
-      signal.throwIfAborted();
     }
     for (;;) {
-      const state = await resourceRequest<OperationStatus<T>>(
-        `/api/operations/${operation.id}`,
-        undefined,
-        signal,
-      );
-      progress(state);
-      if (state.state === 'completed') return state.result as T;
-      if (state.state === 'failed') {
+      const state = await resourceRequest<OperationStatus<T>>(`/api/operations/${operation.id}`);
+      if (!signal.aborted) progress?.(state);
+      if (!state.running) {
+        signal.throwIfAborted();
+        if (state.state === 'completed' && state.result !== undefined) return state.result;
         if (state.compatibility) throw new ScriptCompatibilityError(state.compatibility);
-        throw Error(state.error ?? '剧情准备失败');
+        if (state.state === 'cancelled') throw new DOMException('已取消', 'AbortError');
+        throw Error(state.error ?? '资源准备失败');
       }
-      if (state.state === 'cancelled') throw new DOMException('已取消', 'AbortError');
-      await waitForPoll(180, signal);
+      await new Promise((resolve) => setTimeout(resolve, 120));
     }
   } finally {
     signal.removeEventListener('abort', cancel);

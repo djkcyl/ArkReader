@@ -101,7 +101,7 @@ export class StageRenderer {
   async load(
     pack: Pack,
     externalSignal?: AbortSignal,
-    progress?: (resource: string) => void,
+    progress?: (done: number, total: number, resource: string) => void,
   ): Promise<void> {
     const cancel = () => this.loadAbort.abort(externalSignal?.reason);
     if (externalSignal?.aborted) cancel();
@@ -109,57 +109,100 @@ export class StageRenderer {
     const signal = this.loadAbort.signal;
     try {
       signal.throwIfAborted();
-      progress?.('字幕字体、动画与演出材质');
-      for (const asset of Object.values(pack.assets))
-        if (asset.stamp) await this.stampRenderer.load(asset.stamp, signal);
-      for (const asset of Object.values(pack.assets))
-        if (asset.animatedKV) {
-          signal.throwIfAborted();
-          this.kvRenderer ??= new AnimatedKVRenderer();
-          await this.kvRenderer.load(asset.animatedKV, signal);
-        }
-      for (const asset of Object.values(pack.assets))
-        if (asset.interlude) {
-          signal.throwIfAborted();
-          this.interludeRenderer ??= new InterludeRenderer();
-          await this.interludeRenderer.load(asset.interlude, signal);
-        }
-      signal.throwIfAborted();
       const commands = parseScript(pack.script, pack.variables);
       const { focus: hasFocus, filters: hasFilters, slider } = sceneResources(commands);
       const hasGlitch = commands.some(
         (c) => c.name === 'glitchtween' || (c.name === 'charslot' && c.params.glitch !== undefined),
       );
+      const assets = Object.entries(pack.assets);
+      const images = assets.filter(([, a]) => a.kind === 'image');
+      const imageEffects = commands.filter((c) => c.name === 'imgeffect' && c.params.name);
+      const hasPhoto = commands.some((c) => c.name === 'showitem');
+      const total =
+        2 +
+        images.length +
+        imageEffects.length +
+        Number(hasPhoto) +
+        Number(!!slider) +
+        Number(hasFilters || hasFocus) +
+        assets.reduce(
+          (n, [, a]) =>
+            n +
+            Number(!!a.stamp) +
+            Number(!!a.animatedKV) +
+            Number(!!a.interlude) +
+            Number(
+              a.profile?.kind === 'signal-particles-v1' ||
+                a.profile?.kind === 'native-particles-v2',
+            ),
+          0,
+        ) +
+        (hasFocus || hasGlitch ? images.filter(([, a]) => !!a.alphaSources).length : 0);
+      let done = 0;
+      const report = (resource: string, complete = false) => {
+        if (complete) done++;
+        progress?.(done, total, resource);
+      };
+      report('准备画面素材');
+      for (const [key, asset] of assets)
+        if (asset.stamp) {
+          report('印章 · ' + key);
+          await this.stampRenderer.load(asset.stamp, signal);
+          report('印章 · ' + key, true);
+        }
+      for (const [key, asset] of assets)
+        if (asset.animatedKV) {
+          signal.throwIfAborted();
+          report('动态画面 · ' + key);
+          this.kvRenderer ??= new AnimatedKVRenderer();
+          await this.kvRenderer.load(asset.animatedKV, signal);
+          report('动态画面 · ' + key, true);
+        }
+      for (const [key, asset] of assets)
+        if (asset.interlude) {
+          signal.throwIfAborted();
+          report('过场演出 · ' + key);
+          this.interludeRenderer ??= new InterludeRenderer();
+          await this.interludeRenderer.load(asset.interlude, signal);
+          report('过场演出 · ' + key, true);
+        }
+      signal.throwIfAborted();
       if (Object.values(pack.assets).some((a) => a.kind === 'effect')) {
         this.backgroundBlur = new BackgroundBlur();
         this.scene = document.createElement('canvas');
         this.effectCopy = document.createElement('canvas');
       }
-      for (const asset of Object.values(pack.assets))
+      for (const [key, asset] of assets)
         if (
           asset.profile &&
           (asset.profile.kind === 'signal-particles-v1' ||
             asset.profile.kind === 'native-particles-v2')
         ) {
           signal?.throwIfAborted();
+          report('粒子特效 · ' + key);
           this.particleRenderer ??= new ParticleRenderer();
           await this.particleRenderer.load(asset.profile, signal);
+          report('粒子特效 · ' + key, true);
         }
-      for (const command of commands)
-        if (command.name === 'imgeffect' && command.params.name) {
-          const profile = pack.assets[resourceKey(command.params.name)]?.profile,
-            texture = pack.assets['imgfx:' + resourceKey(command.params.image)]?.imageEffectTexture;
-          if (profile?.kind !== 'native-particles-v2' || !texture)
-            throw Error('图像特效预加载缺少纹理或预制体');
-          this.particleRenderer ??= new ParticleRenderer();
-          await this.particleRenderer.load(bindImageEffect(profile, texture), signal);
-        }
-      if (commands.some((c) => c.name === 'showitem')) {
+      for (const command of imageEffects) {
+        report('图像特效 · ' + command.params.name);
+        const profile = pack.assets[resourceKey(command.params.name)]?.profile,
+          texture = pack.assets['imgfx:' + resourceKey(command.params.image)]?.imageEffectTexture;
+        if (profile?.kind !== 'native-particles-v2' || !texture)
+          throw Error('图像特效预加载缺少纹理或预制体');
+        this.particleRenderer ??= new ParticleRenderer();
+        await this.particleRenderer.load(bindImageEffect(profile, texture), signal);
+        report('图像特效 · ' + command.params.name, true);
+      }
+      if (hasPhoto) {
+        report('照片与物品展示');
         const photo = await PhotoSlotRenderer.load(signal);
         signal.throwIfAborted();
         this.photoRenderer = photo;
+        report('照片与物品展示', true);
       }
       if (slider) {
+        report('转场材质与遮罩');
         const response = await fetch(profileUrl('blocker-profile'), { signal });
         if (!response.ok) throw new Error('无法加载原版转场材质');
         const profile: BlockerProfile = await response.json();
@@ -170,8 +213,10 @@ export class StageRenderer {
         if (mask.width !== profile.mask.width || mask.height !== profile.mask.height)
           throw new Error('转场遮罩尺寸不匹配');
         this.slider = new SliderBlocker(profile, mask);
+        report('转场材质与遮罩', true);
       }
       if (hasFilters || hasFocus) {
+        report('画面滤镜与立绘材质');
         const response = await fetch(profileUrl('filter-profile'), { signal });
         if (!response.ok) throw new Error('无法加载原版滤镜材质参数');
         const profile: FilterProfile = await response.json();
@@ -207,18 +252,17 @@ export class StageRenderer {
           this.focusMask = new FocusMask(front._RimScale, front._RimLerp);
         }
         this.scene = document.createElement('canvas');
+        report('画面滤镜与立绘材质', true);
       }
       signal?.throwIfAborted();
       await Promise.all(
-        Object.entries(pack.assets)
-          .filter(([, a]) => a.kind === 'image')
-          .map(async ([key, a]) => {
-            progress?.('读取画面 · ' + key);
-            const img = await loadImage(a.url, signal);
-            signal?.throwIfAborted();
-            this.images.set(key, img);
-            progress?.('已解码画面 · ' + key);
-          }),
+        images.map(async ([key, a]) => {
+          report('读取画面 · ' + key);
+          const img = await loadImage(a.url, signal);
+          signal?.throwIfAborted();
+          this.images.set(key, img);
+          report('已解码画面 · ' + key, true);
+        }),
       );
       if (hasFocus || hasGlitch) {
         const cache = new Map<string, Promise<HTMLImageElement>>();
@@ -241,6 +285,7 @@ export class StageRenderer {
             .map(async ([key, a]) => {
               if (a.layout && !a.alphaSources) throw new Error(`立绘缺少原始透明纹理：${key}`);
               if (a.alphaSources) {
+                report('立绘透明纹理 · ' + key);
                 const s = a.alphaSources;
                 const layer = {
                   main: await read(s.main),
@@ -263,13 +308,17 @@ export class StageRenderer {
                   signal.throwIfAborted();
                   this.glitchTextures.set(key, texture);
                 }
+                report('立绘透明纹理 · ' + key, true);
               } else this.alphaLayers.set(key, { main: this.images.get(key)!, red: false });
             }),
         );
       }
+      report('对话字体');
       const font = await loadFont('ArkNative', playerMediaUrl('native-dialog.ttf'), signal);
       signal.throwIfAborted();
       this.dialogFont = font;
+      report('对话字体', true);
+      report('对话边框');
       const frame = await loadImage(playerMediaUrl('native-dialog-frame.png'), signal);
       signal.throwIfAborted();
       const mask = document.createElement('canvas');
@@ -281,6 +330,7 @@ export class StageRenderer {
       ctx.fillStyle = '#000';
       ctx.fillRect(0, 0, mask.width, mask.height);
       this.frame = mask;
+      report('对话边框', true);
     } catch (error) {
       this.loadAbort.abort(error);
       throw error;

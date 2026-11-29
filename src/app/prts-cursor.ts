@@ -48,6 +48,7 @@ interface NodeView {
 /** The client's common PCMouseHandler, presented above both dialogs and
  * fullscreen. It observes input without becoming a pointer/capture target. */
 export class PRTSCursor {
+  private mouseAvailable = matchMedia('(any-hover: hover) and (any-pointer: fine)');
   private overlay = document.createElement('div');
   private position = document.createElement('div');
   private canvas = document.createElement('div');
@@ -65,6 +66,9 @@ export class PRTSCursor {
   private host?: Element;
   private popover = false;
   constructor() {
+    this.mouseAvailable.addEventListener('change', () => {
+      if (!this.mouseAvailable.matches) this.hide();
+    });
     this.overlay.id = 'prts-cursor';
     this.overlay.className = 'prts-cursor-layer';
     this.overlay.setAttribute('aria-hidden', 'true');
@@ -159,11 +163,17 @@ export class PRTSCursor {
     const capabilities = (
       event as PointerEvent & { sourceCapabilities?: { firesTouchEvents: boolean } }
     ).sourceCapabilities;
-    if (event.pointerType === 'mouse' && !capabilities?.firesTouchEvents) return true;
+    if (
+      this.mouseAvailable.matches &&
+      event.pointerType === 'mouse' &&
+      !capabilities?.firesTouchEvents
+    )
+      return true;
     this.hide();
     return false;
   }
   async load(): Promise<void> {
+    if (!this.mouseAvailable.matches) return;
     if (this.profile) return;
     if (this.pending) return this.pending;
     this.pending = (async () => {
@@ -283,6 +293,8 @@ export class PRTSCursor {
     this.visible = true;
     this.place();
     this.lift();
+    // A mouse may be connected after a touch-only startup.
+    if (!this.profile) void this.load().catch(console.warn);
   }
   private play(clip?: Clip) {
     if (!clip) return;

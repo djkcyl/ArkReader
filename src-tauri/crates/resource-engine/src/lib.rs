@@ -1,8 +1,10 @@
 //! Resource decoding shared by Android and the desktop application.
 
 pub const DECODER_REVISION: &str = env!("ARKREADER_DECODER_REVISION");
+pub const RESOURCE_REVISION: &str = env!("ARKREADER_RESOURCE_REVISION");
 
 pub mod artifacts;
+mod base_resources;
 
 pub mod animated_ui;
 pub mod api;
@@ -28,6 +30,7 @@ pub mod media;
 pub mod media_stream;
 pub mod model;
 pub mod music;
+pub mod native_catalog;
 mod net;
 pub mod planning;
 pub mod prefab;
@@ -41,6 +44,7 @@ mod session;
 pub mod source;
 pub mod special;
 pub mod stamp;
+pub mod storage;
 pub mod stories;
 pub mod story_cache;
 pub mod tables;

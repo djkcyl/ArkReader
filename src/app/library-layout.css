@@ -2,6 +2,7 @@
 html,
 body {
   --app-header-height: 64px;
+  --app-content-inset: var(--app-header-height) 0 0 var(--rail, 0px);
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
@@ -133,10 +134,6 @@ body.desktop-app #intro.intro {
 #intro,
 .desktop-page {
   color-scheme: light;
-}
-.app-loading .loading-card {
-  width: min(580px, 100%);
-  min-width: 0;
 }
 #library-catalog .story-select {
   flex: 1;
@@ -353,14 +350,6 @@ body:not(.app-native-ui) #intro #favorite-story[aria-pressed='true'] {
   padding: 8px 4px;
   margin-left: 8px;
 }
-#intro #loading {
-  flex: none;
-  margin: 8px 0 0 184px;
-  font-size: 12px;
-}
-#intro #loading:empty {
-  display: none;
-}
 .shelf-items {
   flex: 1;
   min-height: 0;
@@ -495,8 +484,7 @@ body.playing #player-panel {
     gap: 18px;
   }
   #catalog-detail,
-  #intro.chapter-open .start-row,
-  #intro #loading {
+  #intro.chapter-open .start-row {
     margin-left: 150px;
   }
   .archive-tab {
@@ -627,8 +615,7 @@ body.playing #player-panel {
   .story-track {
     min-height: 65px;
   }
-  #catalog-detail,
-  #intro #loading {
+  #catalog-detail {
     margin-left: 0;
   }
   #intro.chapter-open .start-row {

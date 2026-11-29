@@ -21,6 +21,9 @@ use tower::ServiceExt;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[path = "webview_health.rs"]
 mod webview_health;
+#[cfg(windows)]
+#[path = "window_drag.rs"]
+mod window_drag;
 
 const CSP:&str="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
@@ -383,6 +386,18 @@ async fn app_insets(app: tauri::AppHandle) -> Result<Value, String> {
     }
 }
 #[tauri::command]
+async fn app_catalog_mode(app: tauri::AppHandle, active: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        tauri::async_runtime::spawn_blocking(move || crate::mobile::catalog(&app, active))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, active);
+    Ok(())
+}
+#[tauri::command]
 async fn app_playing(app: tauri::AppHandle, playing: bool) -> Result<(), String> {
     app.state::<AppState>()
         .playing
@@ -489,6 +504,34 @@ fn app_ui_failed(app: tauri::AppHandle, message: String, epoch: Option<u64>) {
 #[tauri::command]
 fn app_frontend_log(app: tauri::AppHandle, message: String) {
     diagnostic(&app, "frontend_error", &message);
+}
+#[tauri::command]
+async fn app_start_dragging(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let hwnd = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+        let (sender, mut receiver) = tauri::async_runtime::channel(1);
+        window
+            .run_on_main_thread(move || {
+                let result = window_drag::start(windows::Win32::Foundation::HWND(hwnd as _))
+                    .map_err(|error| error.to_string());
+                let _ = sender.try_send(result);
+            })
+            .map_err(|error| error.to_string())?;
+        receiver
+            .recv()
+            .await
+            .ok_or_else(|| "窗口已关闭".to_owned())?
+    }
+    #[cfg(all(not(windows), not(any(target_os = "android", target_os = "ios"))))]
+    {
+        window.start_dragging().map_err(|error| error.to_string())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = window;
+        Err("此平台不支持拖动应用窗口".into())
+    }
 }
 #[tauri::command]
 async fn app_startup_progress(app: tauri::AppHandle) -> Result<Value, String> {
@@ -623,9 +666,9 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
-            app_info, app_request, app_insets, app_playing, app_retry, app_cancel_startup,
+            app_info, app_request, app_insets, app_playing, app_catalog_mode, app_retry, app_cancel_startup,
             app_startup_ready, app_startup_progress, app_quit, app_open_library,
-            app_ui_ready, app_ui_failed, app_ui_heartbeat, app_frontend_log
+            app_ui_ready, app_ui_failed, app_ui_heartbeat, app_frontend_log, app_start_dragging
         ])
         .setup(|app| {
             let library = std::env::var_os("ARKREADER_DATA")

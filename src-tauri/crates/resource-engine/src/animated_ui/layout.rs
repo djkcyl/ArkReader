@@ -9,6 +9,33 @@ pub(super) struct Layout {
 }
 pub(super) fn get(family: &str) -> Result<Layout> {
     Ok(match family {
+        "flow" => Layout {
+            constants: &[
+                ("_Color", 0, 4),
+                ("_BaseTex_ST", 4, 4),
+                ("_MaskTex_ST", 8, 4),
+                ("_UVSpeed", 12, 2),
+                ("_MaskTexSpeed", 14, 2),
+                ("_RGBControl", 16, 1),
+                ("_ColorIntensity", 17, 1),
+                ("_Distortion", 18, 1),
+                ("_DistortionFrequency", 19, 1),
+                ("_DistortionSpeed", 20, 1),
+                ("_DistortionIntensity", 21, 1),
+                ("_DistortionReverseIntensity", 22, 1),
+                ("_DistortionRandomSpeed", 23, 1),
+                ("_DistortionIntensityFrequency", 24, 1),
+                ("_DistortionOffset", 25, 1),
+                ("_DistortionRandomIntensity", 26, 1),
+                ("_Mask", 27, 1),
+                ("_MaskThreshold", 28, 1),
+                ("_MaskSmoothness", 29, 1),
+                ("_MaskEdgeMin", 30, 1),
+                ("_MasKEdgeOffset", 31, 1),
+                ("_MaskEdgeSmoothness", 32, 1),
+            ],
+            textures: &[("_BaseTex", 0), ("_MaskTex", 1)],
+        },
         "customDisturb" => Layout {
             constants: &[
                 ("_HG_UV_ROTATION", 8, 1),

@@ -1,6 +1,14 @@
 /** Vertical ScrollRect in avg_reader_main_dialog: Elastic=.1, Inertia=.135.
  * Positions are logical pixels from the top, independent of story time. */
+export interface ScrollSettings {
+  elasticity?: number;
+  decelerationRate?: number;
+  inertia?: boolean | number;
+  movement?: number;
+  sensitivity?: number;
+}
 export class ReaderScroll {
+  constructor(private readonly settings: ScrollSettings = {}) {}
   position = 0;
   velocity = 0;
   viewport = 720;
@@ -34,7 +42,12 @@ export class ReaderScroll {
     const wanted = this.origin - delta,
       bound = Math.max(0, Math.min(this.extent, wanted)),
       over = wanted - bound;
-    this.position = bound + rubberDelta(over, this.viewport);
+    this.position =
+      this.settings.movement === 0
+        ? wanted
+        : this.settings.movement === 2
+          ? bound
+          : bound + rubberDelta(over, this.viewport);
   }
   end() {
     this.dragging = false;
@@ -47,10 +60,10 @@ export class ReaderScroll {
     if (this.dragging) {
       const t = Math.min(1, dt * 10);
       this.velocity += ((this.position - this.previous) / dt - this.velocity) * t;
-    } else if (this.position !== this.bounded) {
+    } else if (this.settings.movement !== 0 && this.position !== this.bounded) {
       // Mathf.SmoothDamp(current, current+offset, velocity, elasticity, Infinity, dt).
       const target = this.bounded,
-        omega = 20,
+        omega = 2 / Math.max(0.0001, this.settings.elasticity ?? 0.1),
         x = omega * dt,
         decay = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
       const change = this.position - target,
@@ -63,10 +76,14 @@ export class ReaderScroll {
       } else this.position = next;
       if (Math.abs(this.velocity) < 1) this.velocity = 0;
     } else {
-      this.velocity *= Math.pow(0.135, dt);
+      this.velocity *=
+        this.settings.inertia === false || this.settings.inertia === 0
+          ? 0
+          : Math.pow(this.settings.decelerationRate ?? 0.135, dt);
       if (Math.abs(this.velocity) < 1) this.velocity = 0;
       this.position += this.velocity * dt;
     }
+    if (this.settings.movement === 2) this.position = this.bounded;
     this.previous = this.position;
   }
 }

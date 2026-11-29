@@ -122,13 +122,21 @@ export function mountWindowChrome(header: HTMLElement): () => void {
   header.addEventListener('mousedown', (event) => {
     if (event.button !== 0 || event.buttons !== 1 || !draggable(event.target)) return;
     event.preventDefault();
+    event.stopImmediatePropagation();
     if (event.detail === 2) void toggleMaximize();
-    else void appWindow.startDragging().catch(report);
+    else void invoke('app_start_dragging').catch(report);
   });
   header.addEventListener('pointerdown', (event) => {
-    if (event.pointerType === 'mouse' || event.button !== 0 || !draggable(event.target)) return;
+    if (
+      event.pointerType === 'mouse' ||
+      !event.isPrimary ||
+      event.button !== 0 ||
+      !draggable(event.target)
+    )
+      return;
     event.preventDefault();
-    void appWindow.startDragging().catch(report);
+    event.stopImmediatePropagation();
+    void invoke('app_start_dragging').catch(report);
   });
   register(appWindow.onResized(() => void sync()));
   register(appWindow.onFocusChanged(() => void sync()));

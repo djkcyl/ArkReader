@@ -8,6 +8,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio_util::sync::CancellationToken;
@@ -91,6 +92,20 @@ pub fn media_files(value: &Value, files: &mut Vec<String>) {
 pub struct Artifacts {
     root: PathBuf,
 }
+pub(crate) struct GalleryCleanup {
+    pub directories: Vec<PathBuf>,
+    pub files: BTreeSet<String>,
+}
+pub(crate) fn gallery_snapshot(value: &Value) -> bool {
+    value.as_object().is_some_and(|map| {
+        !map.is_empty()
+            && map.values().all(|v| {
+                v["url"].as_str().is_some_and(|s| s.starts_with("/media/"))
+                    && v["width"].as_u64().is_some()
+                    && v["height"].as_u64().is_some()
+            })
+    })
+}
 
 fn restore_file(from: &Path, to: &Path) -> Result<()> {
     #[cfg(target_os = "emscripten")]
@@ -115,6 +130,41 @@ fn restore_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 impl Artifacts {
+    pub async fn restore_shared(
+        self: &Arc<Self>,
+        namespace: &str,
+        key: &str,
+        runtime: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Value>> {
+        #[cfg(target_os = "emscripten")]
+        self.prepare_restore(namespace, key, cancel).await?;
+        let this = self.clone();
+        let namespace = namespace.to_owned();
+        let key = key.to_owned();
+        let runtime = runtime.to_owned();
+        let cancel = cancel.clone();
+        crate::runtime::blocking(move || this.restore(&namespace, &key, &runtime, &cancel)).await?
+    }
+    pub async fn store_shared(
+        self: &Arc<Self>,
+        namespace: &str,
+        key: &str,
+        runtime: &Path,
+        files: Vec<String>,
+        value: Value,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let this = self.clone();
+        let namespace = namespace.to_owned();
+        let key = key.to_owned();
+        let runtime = runtime.to_owned();
+        let cancel = cancel.clone();
+        crate::runtime::blocking(move || {
+            this.store(&namespace, &key, &runtime, &files, value, &cancel)
+        })
+        .await?
+    }
     #[cfg(target_os = "emscripten")]
     pub async fn prepare_restore(
         &self,
@@ -153,7 +203,7 @@ impl Artifacts {
             return Ok(None);
         };
         if snapshot.key != key
-            || snapshot.decoder != crate::DECODER_REVISION
+            || snapshot.decoder != crate::RESOURCE_REVISION
             || fingerprint(&snapshot.metadata)? != snapshot.metadata_sha256
         {
             return Ok(None);
@@ -222,7 +272,7 @@ impl Artifacts {
             &staging.path().join("receipt.json"),
             &Snapshot {
                 key: key.into(),
-                decoder: crate::DECODER_REVISION.into(),
+                decoder: crate::RESOURCE_REVISION.into(),
                 metadata_sha256: fingerprint(&metadata)?,
                 metadata,
                 files,
@@ -237,7 +287,17 @@ impl Artifacts {
             self.remove(&destination)?;
         }
         fs::rename(staging.path(), &destination)?;
-        self.prune(namespace, if namespace == "music" { 3 } else { 2 })?;
+        // The catalog retains a bounded number based on its complete resource plan.
+        if !matches!(namespace, "native-catalog" | "covers") {
+            self.prune(
+                namespace,
+                match namespace {
+                    "music" => 3,
+                    "covers" => 64,
+                    _ => 2,
+                },
+            )?;
+        }
         Ok(())
     }
     fn remove(&self, path: &Path) -> Result<()> {
@@ -259,17 +319,48 @@ impl Artifacts {
         fs::remove_dir_all(target)?;
         Ok(())
     }
-    pub fn clear(&self) -> Result<()> {
-        for entry in fs::read_dir(&self.root)? {
+    pub(crate) fn gallery_cleanup(&self) -> Result<GalleryCleanup> {
+        let root = safe_path(&self.root, "native-catalog")?;
+        let mut remove = Vec::new();
+        let mut files = BTreeSet::new();
+        let mut keep = BTreeSet::new();
+        if !root.is_dir() {
+            return Ok(GalleryCleanup {
+                directories: remove,
+                files,
+            });
+        }
+        for entry in fs::read_dir(&root)? {
             let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                self.remove(&entry.path())?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let path = safe_path(&root, &entry.file_name().to_string_lossy())?;
+            let snapshot: Snapshot = match fs::read(path.join("receipt.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+            {
+                Some(s) => s,
+                None => continue,
+            };
+            if gallery_snapshot(&snapshot.metadata) {
+                files.extend(snapshot.files.into_keys());
+                remove.push(path);
+            } else {
+                keep.extend(snapshot.files.into_keys());
             }
         }
-        Ok(())
+        files.retain(|f| !keep.contains(f));
+        Ok(GalleryCleanup {
+            directories: remove,
+            files,
+        })
     }
-    fn prune(&self, namespace: &str, keep: usize) -> Result<()> {
+    pub(crate) fn prune(&self, namespace: &str, keep: usize) -> Result<()> {
         let directory = safe_path(&self.root, namespace)?;
+        if !directory.exists() {
+            return Ok(());
+        }
         let mut entries = Vec::new();
         for entry in fs::read_dir(directory)? {
             let entry = entry?;

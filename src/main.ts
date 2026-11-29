@@ -35,7 +35,7 @@ import { isNative, isMobile, isWeb, setDesktopPlaying } from './app/platform';
 import { mountMobilePlatform } from './app/mobile';
 import { mountDesktopShell } from './app/desktop-shell';
 import { ResumePrompt } from './app/resume-prompt';
-import { prepareRemoteStory } from './app/resource-api';
+import { prepareRemoteOperation } from './app/resource-api';
 import { LoadingView } from './app/loading-view';
 import { ReadingShelf } from './app/reading-shelf';
 import './app/library-layout.css';
@@ -88,7 +88,6 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = /* HTML */ `${applic
         /></label>
       </div>
       <p class="hint">点击画面或按空格推进 · 首次点击补全文字，再次点击继续</p>
-      <div id="loading" role="status"></div>
     </section>
     <section id="player-panel" hidden>
       <div class="playback-heading">
@@ -483,7 +482,9 @@ function releasePlayback(): Promise<void> {
 }
 
 function prepareStory(story: string, signal: AbortSignal): Promise<Pack> {
-  return prepareRemoteStory<Pack>(story, signal, (state) => loadingView.update(state));
+  return prepareRemoteOperation<Pack>('/api/prepare', { story }, signal, (state) =>
+    loadingView.update(state),
+  );
 }
 
 async function requestPlayback(automatic = false): Promise<void> {
@@ -509,7 +510,9 @@ async function requestPlayback(automatic = false): Promise<void> {
       await start(target);
   } catch (error) {
     if (!controller.signal.aborted) {
-      loadingView.show(catalogView.label(story) ?? story, returnToLibrary);
+      loadingView.show(catalogView.label(story) ?? story, returnToLibrary, {
+        native: catalogView.nativeMode,
+      });
       loadingView.fail(error, () => void requestPlayback());
     }
   } finally {
@@ -569,16 +572,20 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     setDesktopPlaying(false);
     return;
   }
+  const native = catalogView.nativeMode;
   stageFullscreen.prepareMobile();
   const keepFullscreen =
     !!target &&
     !!player &&
     stageFullscreen.active &&
     typeof loadingView.root.showPopover === 'function';
-  loadingView.show(catalogView.label(story) ?? '准备剧情', returnToLibrary, keepFullscreen);
+  loadingView.show(catalogView.label(story) ?? '准备剧情', returnToLibrary, {
+    fullscreen: keepFullscreen,
+    native,
+  });
+  const catalogIdle = catalogView.suspendForPlayback();
   $('start').setAttribute('disabled', '');
   $('restart').setAttribute('disabled', '');
-  $('loading').textContent = '正在准备剧情与音频…';
   let newAudio: StoryAudio | undefined,
     newRenderer: StageRenderer | undefined,
     newPlayer: StoryPlayer | undefined;
@@ -593,7 +600,7 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
   try {
     // The loading surface belongs to the application frame. Leave either
     // fullscreen mode before replaying so it cannot sit behind the stage.
-    if (!keepFullscreen && !(isWeb && isMobile)) await stageFullscreen.exit();
+    if (!keepFullscreen && !isMobile) await stageFullscreen.exit();
     signal.throwIfAborted();
     const releasing = releasePlayback();
     newAudio = new StoryAudio();
@@ -604,7 +611,11 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
       !navigator.userActivation?.hasBeenActive;
     newAudio.setVolume(audioLevels.get('player') / 100);
     signal.addEventListener('abort', cancelResources, { once: true });
-    await Promise.all([releasing, waitForGesture ? Promise.resolve() : newAudio.unlock()]);
+    await Promise.all([
+      catalogIdle,
+      releasing,
+      waitForGesture ? Promise.resolve() : newAudio.unlock(),
+    ]);
     signal.throwIfAborted();
     const pack = await prepareStory(story, signal);
     signal.throwIfAborted();
@@ -616,6 +627,13 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
         resourceVersion: pack.version,
         clientVersion: pack.clientVersion,
       });
+    loadingView.update({
+      phase: 'decode',
+      message: '加载播放界面…',
+      resource: '播放控件与对话框',
+      done: 0,
+      total: 0,
+    });
     await prepareNativeWidgets(signal);
     // Built-in graphics are downloaded/extracted by profile on a cold library.
     // Construct image-bearing panels only after that request has succeeded.
@@ -643,6 +661,7 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     }
     let audioDone = 0,
       rendererDone = 0,
+      rendererTotal = 1,
       decodeResource = '';
     const audioTotal = Object.values(pack.assets).filter(
       (a) => a.kind === 'audio' || (a.kind === 'video' && a.audio),
@@ -650,21 +669,23 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     const decodeProgress = () =>
       loadingView.update({
         phase: 'decode',
-        message: rendererDone ? '准备声音…' : '准备画面与声音…',
+        message: rendererDone === rendererTotal ? '加载与解码声音…' : '加载与解码画面、声音…',
         resource: decodeResource,
         done: audioDone + rendererDone,
-        total: audioTotal + 1,
+        total: audioTotal + rendererTotal,
       });
     decodeProgress();
     const loads = await Promise.allSettled(
       [
         newRenderer
-          .load(pack, preload.signal, (resource) => {
+          .load(pack, preload.signal, (done, total, resource) => {
+            rendererDone = done;
+            rendererTotal = total;
             decodeResource = resource;
             decodeProgress();
           })
           .then(() => {
-            rendererDone = 1;
+            rendererDone = rendererTotal;
             decodeProgress();
           }),
         newAudio.load(pack, preload.signal, (done, _total, resource) => {
@@ -811,8 +832,8 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     audio = newAudio;
     renderer = newRenderer;
     storyHost = newHost;
-    if (isWeb && isMobile) stageFullscreen.enterMobile();
-    else if (isMobile && !stageFullscreen.active) await stageFullscreen.toggleWindow();
+    if (isMobile) stageFullscreen.enterMobile();
+    else if (native && !stageFullscreen.active) await stageFullscreen.toggleWindow();
     newHost = undefined;
     loadingView.update({ phase: 'started', message: '准备完成', done: 1, total: 1 });
     loadingView.close();
@@ -838,10 +859,9 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     };
   } catch (error) {
     if (signal.aborted) return;
-    if (isWeb && isMobile) await stageFullscreen.exit();
+    if (isMobile) await stageFullscreen.exit();
     const canvas = $<HTMLCanvasElement>('canvas');
     canvas.width = canvas.height = 1;
-    $('loading').textContent = String(error);
     if (error instanceof ScriptCompatibilityError) loadingView.incompatible(error.report);
     else loadingView.fail(error, () => void start(target));
     if (!$('player-panel').hidden) {
@@ -1030,7 +1050,7 @@ function returnToLibrary(): void {
   document.body.classList.remove('playing');
   $('player-panel').hidden = true;
   $('intro').hidden = false;
-  $('loading').textContent = '';
+  catalogView.restoreAfterPlayback();
   setDesktopPlaying(false);
   document.dispatchEvent(new Event('arkreader-resource-idle'));
 }
@@ -1394,9 +1414,13 @@ window.addEventListener('arkreader-back', (event) => {
     document.querySelector<HTMLButtonElement>('[data-page="library"]')?.click();
     return;
   }
-  if (loading || player || pendingPlayback) {
+  if (loading || player || pendingPlayback || !loadingView.root.hidden) {
     event.preventDefault();
     returnToLibrary();
+    return;
+  }
+  if (catalogView.backNative()) {
+    event.preventDefault();
     return;
   }
   if (document.body.dataset.desktopPage !== 'library') {
@@ -1421,7 +1445,11 @@ const catalogView = new CatalogView(
   document.querySelector('.story-select')!,
   $<HTMLButtonElement>('start'),
   () => void loadCatalog(),
-  () => void requestPlayback(),
+  (story) => {
+    if (story) {
+      if (!loading && !pendingPlayback && catalogView.selectForPlayback(story)) void start();
+    } else void requestPlayback();
+  },
 );
 const readingShelf = new ReadingShelf(
   (id, target) => {

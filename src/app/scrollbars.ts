@@ -232,12 +232,20 @@ export function mountScrollbars(): void {
       .filter((element) => element !== overlay && element.id !== 'prts-cursor')
       .at(-1);
     if (popover && (!modal || modal.contains(popover))) return popover;
-    return modal ?? document.fullscreenElement ?? document.body;
+    const catalog = document.querySelector<HTMLElement>('#library-catalog.catalog-immersive');
+    const loading = document.querySelector<HTMLElement>('#app-loading:not([hidden])');
+    return (
+      modal ??
+      loading ??
+      document.fullscreenElement ??
+      (catalog?.getClientRects().length ? catalog : document.body)
+    );
   }
   function update() {
     frame = 0;
     const next = foreground();
-    if (next !== host) {
+    // A refreshed popover may replace its children, including this overlay.
+    if (next !== host || overlay.parentElement !== next) {
       if (overlay.matches(':popover-open')) overlay.hidePopover();
       host = next;
       host.append(overlay);
@@ -252,6 +260,8 @@ export function mountScrollbars(): void {
         /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth + 1;
       const shown =
         (x || y) &&
+        !element.closest('[inert]') &&
+        !element.closest('.catalog-immersive') &&
         host.contains(element) &&
         !!element.getClientRects().length &&
         style.visibility !== 'hidden' &&
@@ -358,7 +368,7 @@ export function mountScrollbars(): void {
           record.target instanceof HTMLElement &&
           (record.target === document.body ||
             record.target.matches(
-              regions + ',dialog,.library-panel,.story-cache-panel,#playback-surface',
+              regions + ',dialog,.library-panel,.story-cache-panel,#playback-surface,#app-loading',
             )),
       )
     )
@@ -368,7 +378,7 @@ export function mountScrollbars(): void {
     subtree: true,
     childList: true,
     attributes: true,
-    attributeFilter: ['class', 'hidden', 'open', 'style'],
+    attributeFilter: ['class', 'hidden', 'open', 'style', 'inert'],
   });
   const cancel = () => {
     known.forEach((r) => {

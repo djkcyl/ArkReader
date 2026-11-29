@@ -1,0 +1,18 @@
+.load-transfer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 10px;
+  font-size: 10px;
+  color: #78909a;
+  font-variant-numeric: tabular-nums;
+}
+.load-transfer progress {
+  grid-column: 1/-1;
+  height: 3px;
+}
+.load-resource-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}

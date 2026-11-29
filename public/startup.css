@@ -255,18 +255,16 @@ body.startup-page .startup-actions button:disabled {
   opacity: 0.5;
   cursor: default;
 }
-#retry {
+body.startup-page:not(.native-skin) .startup-actions #retry {
   background: #008fbe;
   border-color: #008fbe;
 }
-#cancel,
-#quit {
+body.startup-page:not(.native-skin) .startup-actions :is(#cancel, #quit) {
   color: #4f606b;
   background: transparent;
   border-color: #a9b5bc;
 }
-#cancel:hover,
-#quit:hover {
+body.startup-page:not(.native-skin) .startup-actions :is(#cancel, #quit):enabled:hover {
   background: #fff7;
 }
 #startup-details {
@@ -438,10 +436,10 @@ body.startup-page.native-skin .startup-actions button::before {
   background: url('/media/native-setting-action.png') 0 0 / 100% 100% no-repeat;
   pointer-events: none;
 }
-body.startup-page.native-skin .startup-actions button:hover::before {
+body.startup-page.native-skin .startup-actions button:enabled:hover::before {
   filter: brightness(0.960784316);
 }
-body.startup-page.native-skin .startup-actions button:active::before {
+body.startup-page.native-skin .startup-actions button:enabled:active::before {
   filter: brightness(0.784313738);
 }
 body.startup-page.native-skin .startup-actions #retry::before {

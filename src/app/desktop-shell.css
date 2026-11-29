@@ -180,11 +180,6 @@ body.desktop-app:not([data-desktop-page='library']) #app > footer {
 .desktop-page button:disabled {
   opacity: 0.45;
 }
-.desktop-page button.desktop-primary {
-  background: #2d4c55;
-  border-color: #2d4c55;
-  color: white;
-}
 .desktop-storage-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -216,41 +211,49 @@ body.desktop-app:not([data-desktop-page='library']) #app > footer {
   color: #84959d;
   overflow-wrap: anywhere;
 }
-.desktop-card,
-.desktop-welcome {
+.desktop-card {
   background: #f7f9fa;
   border: 1px solid #cfd7db;
   border-radius: 5px;
   padding: 26px 30px;
   margin-top: 20px;
 }
-.desktop-card h2,
-.desktop-welcome h2 {
+.desktop-card h2 {
   font-size: 18px;
   font-weight: 600;
   margin: 0 0 12px;
 }
-.desktop-card p,
-.desktop-welcome p {
+.desktop-card p {
   font-size: 12px;
   color: #73838b;
   line-height: 1.9;
   margin: 9px 0 18px;
 }
-.desktop-card-heading {
-  display: flex;
-  align-items: center;
-  gap: 20px;
+.storage-protection-note {
+  font-size: 12px;
+  line-height: 1.8;
+  color: #52636c;
 }
-.desktop-card-heading h2 {
+.cache-policy-scope {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.8;
+  color: #434f55;
+}
+.cache-policy-scope > div {
+  display: grid;
+  grid-template-columns: 2em minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 6px;
+}
+.cache-policy-scope dt {
+  font-weight: 700;
+}
+.cache-policy-scope dd {
   margin: 0;
 }
-.desktop-tag {
-  font-size: 9px;
-  color: #789197;
-  border: 1px solid #d1dedf;
-  padding: 2px 7px;
-  border-radius: 3px;
+.desktop-card .cache-policy-effect {
+  margin: 10px 0 0;
 }
 .desktop-page .desktop-path {
   padding: 12px 14px;
@@ -263,73 +266,10 @@ body.desktop-app:not([data-desktop-page='library']) #app > footer {
   overflow-wrap: anywhere;
   user-select: all;
 }
-.desktop-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.desktop-actions small {
-  font-size: 10px;
-  color: #91a1a8;
-}
-.desktop-cache-flow {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin: 22px 0 10px;
-  font-size: 12px;
-  color: #51717c;
-}
-.desktop-cache-flow span {
-  background: #eaf0f1;
-  padding: 8px 14px;
-  border-radius: 4px;
-}
-.desktop-cache-flow b {
-  font-weight: 400;
-  color: #9cafb3;
-}
-.desktop-welcome {
-  background: #dbe7e8;
-  border-color: #b6cccf;
-  padding: 28px 30px;
-}
-.desktop-welcome h2 {
-  margin-top: 9px;
-}
-.desktop-welcome p {
-  max-width: 660px;
-  color: #5b747c;
-}
-.desktop-message {
-  font-size: 12px;
-  color: #4b6e75;
-  white-space: pre-wrap;
-}
-.desktop-message.is-error {
-  color: #a45138;
-}
 .desktop-fineprint {
   font-size: 10px;
   color: #8a989f;
   margin-top: 28px;
-}
-.desktop-platforms {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  border-top: 1px solid #d7e0e4;
-  padding-top: 20px;
-  margin-top: 24px;
-}
-.desktop-platforms dt {
-  font-size: 14px;
-  font-weight: 500;
-}
-.desktop-platforms dd {
-  font-size: 11px;
-  color: #8a9ba2;
-  margin: 6px 0;
 }
 #desktop-version {
   font-size: 12px;
@@ -388,12 +328,6 @@ body.desktop-app.playing footer {
   .desktop-page .desktop-card {
     padding: 24px;
   }
-  .desktop-cache-flow {
-    gap: 8px;
-  }
-  .desktop-cache-flow span {
-    padding: 8px;
-  }
   .desktop-app .brand .subtitle {
     display: none;
   }
@@ -416,9 +350,6 @@ body.desktop-app.playing footer {
   }
   .desktop-storage-grid {
     grid-template-columns: 1fr;
-  }
-  .desktop-cache-flow {
-    flex-wrap: wrap;
   }
   body.desktop-app #intro.intro {
     padding: 20px 16px;

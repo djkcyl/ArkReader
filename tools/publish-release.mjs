@@ -23,6 +23,7 @@ const expected = {
   ],
   'linux-x64': [`ArkReader-${version}-linux-x64.deb`, `ArkReader-${version}-linux-x64.AppImage`],
   'android-arm64': [`ArkReader-${version}-android-arm64.apk`],
+  'android-universal': [`ArkReader-${version}-android-universal.apk`],
   web: [`ArkReader-${version}-web.zip`],
 };
 const checksums = [];
@@ -77,7 +78,7 @@ for (const file of [
   if (!entries.includes(file)) throw Error('Incomplete web archive: ' + file);
 fs.writeFileSync('release/SHA256SUMS.txt', checksums.sort().join('\n') + '\n');
 if (process.argv.includes('--check-only')) {
-  console.log('All five platform artifacts match the source and checksums.');
+  console.log('All release artifacts match the source and checksums.');
   process.exit(0);
 }
 

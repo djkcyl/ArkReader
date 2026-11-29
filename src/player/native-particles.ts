@@ -70,6 +70,7 @@ import {
   stretchedVertices,
   EFFECT_WORLD_Z,
   SCENE_CAMERA_Z,
+  uiFacingOffset,
 } from './particle-geometry.ts';
 import {
   particleTrailLifetime,
@@ -2534,6 +2535,8 @@ export class NativeParticles {
               py = y - (n.renderer.m_Pivot?.y ?? 0);
             let delta = [px * w * cos - py * h * sin, px * w * sin + py * h * cos, 0];
             if (n.renderer.m_RenderAlignment === 2) delta = this.renderLocalVector(s, delta, root);
+            if (this.profile.ui && n.renderer.m_RenderAlignment === 3)
+              delta = uiFacingOffset(position, delta);
             vertices.push((position[0] + delta[0]) * 100, (position[1] + delta[1]) * 100);
           }
         }

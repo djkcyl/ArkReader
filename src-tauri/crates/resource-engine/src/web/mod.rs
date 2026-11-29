@@ -81,13 +81,17 @@ pub fn analyze(mode: &str, payload: &str) -> Result<String> {
 }
 pub async fn remux(
     video: &Path,
-    audio: &Path,
+    audio: Option<&Path>,
     output: &Path,
     soundtrack: &Path,
     cancel: &CancellationToken,
 ) -> Result<()> {
     let video = CString::new(video.to_string_lossy().as_bytes())?;
-    let audio = CString::new(audio.to_string_lossy().as_bytes())?;
+    let audio = CString::new(
+        audio
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    )?;
     let output = CString::new(output.to_string_lossy().as_bytes())?;
     let soundtrack = CString::new(soundtrack.to_string_lossy().as_bytes())?;
     // The Emscripten runtime and this opaque media handle stay on one worker.

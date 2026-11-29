@@ -1,12 +1,11 @@
 import { setControlLabel } from './control-label';
 import { isWeb, isMobile } from '../app/platform';
+import { mobileScreen } from '../app/mobile-screen';
 
 /** Display orientation is independent of the story's authored camera. */
 export class StageFullscreen {
   private pending = false;
   private revision = 0;
-  private orientationLocked = false;
-  private systemFullscreen = false;
   private mobileSession = false;
   private mobilePlaying = false;
   private layout = '';
@@ -32,6 +31,7 @@ export class StageFullscreen {
       }
     });
     document.addEventListener('fullscreenchange', () => this.sync());
+    window.addEventListener('arkreader-mobile-screen', () => this.sync());
     window.addEventListener('resize', () => this.sync(), { passive: true });
     window.visualViewport?.addEventListener('resize', () => this.sync(), { passive: true });
     window.visualViewport?.addEventListener('scroll', () => this.sync(), { passive: true });
@@ -56,21 +56,11 @@ export class StageFullscreen {
     this.surface.classList.toggle('window-filled', value);
     document.body.classList.toggle('window-filled', value);
   }
-  private unlock(): void {
-    if (this.orientationLocked) screen.orientation?.unlock();
-    this.orientationLocked = false;
-  }
   /** Called before the first await in the user's Play/Continue click. */
   prepareMobile(): void {
-    if (!isWeb || !isMobile) return;
+    if (!isMobile) return;
     this.mobileSession = true;
-    if (
-      !this.full() &&
-      !this.pending &&
-      this.supported() &&
-      navigator.userActivation?.isActive !== false
-    )
-      void this.requestSystem(true);
+    mobileScreen.enter('player');
   }
   enterMobile(): void {
     this.mobileSession = this.mobilePlaying = true;
@@ -79,13 +69,11 @@ export class StageFullscreen {
   }
   private sync(): void {
     const full = this.full();
-    if (this.systemFullscreen && !full) this.unlock();
-    this.systemFullscreen = full;
     if (this.mobilePlaying) this.fillWindow(true);
     const viewport = window.visualViewport;
     const width = viewport?.width ?? innerWidth,
       height = viewport?.height ?? innerHeight;
-    const rotated = isWeb && isMobile && this.mobilePlaying && height > width + 1;
+    const rotated = isMobile && this.mobilePlaying && height > width + 1;
     this.surface.dataset.stageRotated = String(rotated);
     document.body.classList.toggle('mobile-landscape', rotated);
     this.surface.style.setProperty('--stage-screen-width', `${width}px`);
@@ -95,7 +83,7 @@ export class StageFullscreen {
     const filled = this.surface.classList.contains('window-filled');
     setControlLabel(this.button, full ? '退出全屏' : '系统全屏');
     this.button.setAttribute('aria-pressed', String(full));
-    this.button.disabled = this.pending;
+    this.button.disabled = this.pending || (isMobile && mobileScreen.pending);
     if (this.windowButton) {
       setControlLabel(this.windowButton, filled ? '退出窗口全屏' : '窗口全屏');
       this.windowButton.setAttribute('aria-pressed', String(filled));
@@ -107,34 +95,22 @@ export class StageFullscreen {
       this.surface.dispatchEvent(new Event('playback-screen-mode', { bubbles: true }));
     }
   }
-  private async requestSystem(mobile: boolean): Promise<void> {
+  private async requestSystem(): Promise<void> {
     if (this.pending) return;
-    if (!mobile) this.fillWindow(false);
+    this.fillWindow(false);
     const revision = ++this.revision;
-    const target = mobile ? document.documentElement : this.surface;
+    const target = this.surface;
     this.pending = true;
     this.sync();
     try {
       if (this.supported()) {
         await target.requestFullscreen({ navigationUI: 'hide' });
-        const orientation = screen.orientation as ScreenOrientation & {
-          lock?: (mode: string) => Promise<void>;
-        };
-        if (mobile && revision === this.revision && orientation?.lock) {
-          try {
-            await orientation.lock('landscape');
-            this.orientationLocked = true;
-          } catch {
-            /* Portrait browser layouts use the same landscape stage below. */
-          }
-        }
-      } else if (!mobile) this.fillWindow(true);
+      } else this.fillWindow(true);
     } catch {
-      if (!mobile && revision === this.revision) this.fillWindow(true);
+      if (revision === this.revision) this.fillWindow(true);
     } finally {
       this.pending = false;
       if (revision !== this.revision) {
-        this.unlock();
         if (document.fullscreenElement === target) await document.exitFullscreen().catch(() => {});
       }
       this.sync();
@@ -144,16 +120,14 @@ export class StageFullscreen {
     if (this.pending) return;
     if (isWeb && isMobile) {
       this.mobileSession = true;
-      if (this.full()) {
-        ++this.revision;
-        this.unlock();
-        await document.exitFullscreen().catch(() => {});
-        this.sync();
-      } else await this.requestSystem(true);
+      mobileScreen.enter('player', false);
+      await mobileScreen.toggle();
+      this.sync();
     } else if (this.full()) await this.exit();
-    else await this.requestSystem(false);
+    else await this.requestSystem();
   }
   async toggleWindow(): Promise<void> {
+    if (isMobile) return;
     if (this.pending) return;
     const filled = this.surface.classList.contains('window-filled'),
       revision = ++this.revision;
@@ -173,11 +147,11 @@ export class StageFullscreen {
     ++this.revision;
     const full = this.full();
     this.mobileSession = this.mobilePlaying = false;
-    this.unlock();
     this.fillWindow(false);
     this.sync();
     try {
-      if (full) await document.exitFullscreen();
+      if (isMobile) await mobileScreen.leave('player');
+      else if (full) await document.exitFullscreen();
     } catch {
       /* The browser may already have exited fullscreen. */
     }

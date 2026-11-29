@@ -1,0 +1,479 @@
+.story-select.native-catalog-open {
+  position: relative;
+  min-height: 0;
+}
+#library-catalog.catalog-immersive {
+  position: fixed;
+  inset: var(--app-content-inset);
+  z-index: 210;
+  padding: 20px;
+  background: #d9dee1;
+}
+.story-select.native-catalog-open > :not(.native-catalog-host) {
+  visibility: hidden;
+  pointer-events: none;
+}
+#intro #library-catalog.native-catalog-mode > :not(.story-select) {
+  display: none;
+}
+.native-catalog-host {
+  position: fixed;
+  inset: var(--app-content-inset);
+  z-index: 210;
+  background: #050607;
+  overflow: hidden;
+  color: #fff;
+  isolation: isolate;
+  user-select: none;
+  font-weight: 400;
+}
+.native-catalog-host[hidden] {
+  display: none !important;
+}
+.native-catalog-host [hidden] {
+  display: none !important;
+}
+.native-catalog-host *,
+.native-catalog-host *::before,
+.native-catalog-host *::after {
+  box-sizing: border-box;
+}
+.native-catalog-host *,
+.catalog-immersive * {
+  scrollbar-width: none;
+}
+.native-catalog-host *::-webkit-scrollbar,
+.catalog-immersive *::-webkit-scrollbar {
+  display: none;
+}
+.native-catalog-scroll > * {
+  translate: var(--catalog-scroll-x, 0) var(--catalog-scroll-y, 0);
+}
+.native-catalog-description > span {
+  display: block;
+}
+.native-catalog-host button {
+  appearance: none;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  cursor: inherit;
+}
+.native-catalog-host button:hover,
+.native-catalog-host button:active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.native-catalog-host button:disabled {
+  opacity: 1;
+  cursor: inherit;
+  pointer-events: none;
+}
+.native-catalog-host button:focus-visible {
+  outline: 2px solid #7ac8d8;
+  outline-offset: 3px;
+}
+.native-catalog-stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 720px;
+  transform-origin: 0 0;
+  overflow: hidden;
+  font-family: ArkNative, sans-serif;
+}
+.native-catalog-background,
+.native-catalog-canvas,
+.native-catalog-toolbar,
+.native-catalog-page {
+  position: absolute;
+  inset: 0;
+}
+.native-catalog-page {
+  isolation: isolate;
+  overflow: hidden;
+  background: #050607;
+}
+.native-catalog-background {
+  pointer-events: none;
+}
+.native-catalog-background-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.native-catalog-effects {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.native-catalog-canvas {
+  overflow: hidden;
+}
+.native-catalog-toolbar {
+  pointer-events: none;
+  z-index: 5;
+}
+.native-catalog-toolbar button {
+  pointer-events: auto;
+}
+.native-catalog-layer {
+  display: block;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.native-catalog-art {
+  display: block;
+  position: absolute;
+  pointer-events: none;
+  overflow: visible;
+}
+.native-catalog-art > img {
+  display: block;
+  position: absolute;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+  pointer-events: none;
+}
+.native-catalog-text {
+  display: flex;
+  position: absolute;
+  margin: 0;
+  white-space: pre-line;
+  pointer-events: none;
+}
+.native-catalog-hit {
+  position: absolute;
+  display: block;
+  overflow: visible;
+  touch-action: pan-y;
+  pointer-events: auto;
+}
+.native-catalog-hit:hover {
+  filter: brightness(1.12);
+}
+.native-catalog-lines {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 760px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  pointer-events: none;
+}
+.native-catalog-lines::-webkit-scrollbar {
+  display: none;
+}
+.native-catalog-lines-content {
+  position: relative;
+  width: 760px;
+}
+.native-catalog-scroll-hit {
+  position: absolute;
+  pointer-events: auto;
+}
+.native-catalog-line {
+  transform-origin: 57px 60px;
+}
+.native-catalog-line:hover {
+  opacity: 0.9;
+}
+.native-catalog-locations {
+  position: absolute;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.native-catalog-locations::-webkit-scrollbar {
+  display: none;
+}
+.native-catalog-locations-content {
+  position: relative;
+}
+.native-catalog-set-art {
+  position: relative;
+  display: block;
+  pointer-events: none;
+}
+.native-catalog-story,
+.native-catalog-related {
+  transition: filter 0.15s;
+}
+.native-catalog-related {
+  z-index: 1;
+}
+.native-catalog-collab-entry {
+  position: absolute;
+  right: 26px;
+  bottom: 20px;
+  font-size: 20px !important;
+  opacity: 0.8;
+  padding: 10px 15px !important;
+}
+.native-catalog-status {
+  position: absolute;
+  z-index: 8;
+  left: 50%;
+  bottom: 36px;
+  transform: translateX(-50%);
+  background: #101418e8;
+  padding: 14px 22px;
+  color: #e5eef0;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font: 13px/1.5 var(--shell-font, sans-serif);
+  max-width: calc(100% - 30px);
+  flex-wrap: wrap;
+}
+.native-catalog-status[hidden] {
+  display: none;
+}
+.native-catalog-status progress {
+  width: 130px;
+  height: 4px;
+  border: 0;
+  accent-color: #c6e5e7;
+}
+.native-catalog-status small {
+  color: #a0bcc8;
+  white-space: nowrap;
+}
+.native-catalog-status button {
+  border: 1px solid #9aadb3;
+  padding: 4px 13px;
+  white-space: nowrap;
+}
+.native-catalog-overall {
+  position: absolute;
+  inset: 0 20px 0 0;
+  overflow: auto;
+  pointer-events: auto;
+}
+.native-catalog-overall-content {
+  display: flow-root;
+  overflow: clip;
+  padding: 90px 10px 30px 0;
+}
+.native-catalog-year {
+  position: relative;
+}
+.native-catalog-group-heading {
+  position: relative;
+  margin: 0;
+  font-weight: normal;
+}
+.native-catalog-year-items {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.native-catalog-overall-story {
+  position: relative;
+  display: block;
+  height: 210px;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+.native-catalog-overall-story:hover {
+  filter: brightness(1.18);
+}
+.native-catalog-completion {
+  position: absolute;
+  bottom: -2px;
+  right: 10px;
+  color: #eee;
+  font-size: 16px;
+  text-shadow: 0 2px 5px #000;
+}
+.native-catalog-description {
+  position: absolute;
+  overflow-y: auto;
+  overflow-x: hidden;
+  pointer-events: auto;
+}
+.native-catalog-detail-strip {
+  position: absolute;
+  overflow: hidden;
+}
+.native-catalog-neighbor[hidden] {
+  display: none;
+}
+.native-catalog-collaborations {
+  position: absolute;
+  inset: 115px 70px 65px;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 40px 60px;
+  align-content: start;
+}
+.native-catalog-collaborations h2 {
+  font:
+    28px ArkNative,
+    serif;
+  color: #d6e1e6;
+  margin: 0 0 20px;
+}
+.native-catalog-collaborations button {
+  display: block;
+  font-size: 23px;
+  margin: 0 0 20px;
+}
+.native-catalog-collaborations button:hover {
+  color: #88d8ea;
+}
+@media (prefers-reduced-motion: reduce) {
+  .native-catalog-line,
+  .native-catalog-story,
+  .native-catalog-related {
+    transition: none;
+  }
+}
+.native-catalog-rotated .native-catalog-locations {
+  touch-action: none;
+}
+.native-catalog-gallery {
+  position: absolute;
+  inset: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+.native-catalog-gallery-track {
+  position: relative;
+  height: 720px;
+}
+.native-catalog-gallery-reflection {
+  transform-origin: 50% 0;
+  pointer-events: none;
+  mask-image: linear-gradient(to bottom, transparent 38%, #000);
+}
+.native-catalog-gallery-image {
+  background: #141718 !important;
+}
+.native-catalog-gallery-column {
+  will-change: transform;
+}
+.native-catalog-gallery-footer {
+  pointer-events: none;
+}
+.native-catalog-loading-footer {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+.native-catalog-loading-resource,
+.native-catalog-loading-summary,
+.native-catalog-loading-transfers {
+  grid-column: 1 / -1;
+  min-width: 0;
+  font-size: 12px;
+  color: #c6d2d8;
+}
+.native-catalog-loading-resource {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.native-catalog-loading-summary {
+  font-variant-numeric: tabular-nums;
+}
+.native-catalog-loading-transfers {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  max-height: 150px;
+  overflow: auto;
+}
+.native-catalog-loading-transfers .load-transfer {
+  color: #c6d2d8;
+  font-size: 11px;
+}
+.native-catalog-loading-footer progress {
+  grid-column: 1 / -1;
+  width: 100%;
+}
+.native-catalog-status[data-mode='loading'][data-entry] {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  width: auto;
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: #101313 url('/media/native-catalog-loading.png') center / 100% 100% no-repeat;
+  color: #fff;
+  display: block;
+  transform: none;
+}
+.native-catalog-status[data-entry] .native-catalog-loading-footer {
+  position: absolute;
+  bottom: 26px;
+  left: 54px;
+  right: 54px;
+  text-align: center;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  padding: 14px 18px;
+  background: linear-gradient(transparent, #080d10c9);
+}
+.native-catalog-status[data-entry] .native-catalog-loading-label {
+  font-size: 22px;
+  text-shadow: 0 1px 5px #000;
+}
+.native-catalog-status[data-entry] .native-catalog-loading-detail {
+  font-size: 14px;
+  color: #d1d9db;
+}
+.native-catalog-status[data-entry] .native-catalog-loading-footer progress {
+  width: 100%;
+  height: 4px;
+  accent-color: #edf4f4;
+}
+.native-catalog-status[data-mode='loading'][data-entry] > button {
+  position: absolute;
+  top: 20px;
+  left: 24px;
+  padding: 10px 20px;
+  background: #252828c9;
+  color: #fff;
+  font-size: 18px;
+}
+.native-catalog-cg-image {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+.native-catalog-cg-image > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  max-width: none;
+  max-height: none;
+}
+.native-catalog-cg-image img {
+  display: block;
+  max-width: none;
+  max-height: none;
+}

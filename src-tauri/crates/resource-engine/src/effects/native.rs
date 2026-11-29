@@ -354,11 +354,17 @@ pub fn build(
                 && pivot[2] == 0.0
                 && !truth(&d["RotationModule"]["enabled"]);
             let legacy_stretch = !ui_geometry && mode == 1 && (0..=4).contains(&alignment);
+            let ui_facing = ui_geometry
+                && mode == 0
+                && alignment == 3
+                && !truth(&d["InitialModule"]["rotation3D"])
+                && !truth(&d["RotationModule"]["separateAxes"]);
             ensure!(
                 [0, 1, 4, 5].contains(&mode)
                     && ([0, 1, 2].contains(&alignment)
                         || velocity_mesh
                         || velocity_quad
+                        || ui_facing
                         || legacy_stretch),
                 "Unsupported particle renderer alignment"
             );

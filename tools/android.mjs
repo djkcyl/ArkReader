@@ -25,6 +25,8 @@ const clang = fs
 const quote = (value) => `"${value.replaceAll('\\', '/')}"`;
 for (const [target, triple] of [
   ['aarch64_linux_android', 'aarch64-linux-android'],
+  ['armv7_linux_androideabi', 'armv7a-linux-androideabi'],
+  ['i686_linux_android', 'i686-linux-android'],
   ['x86_64_linux_android', 'x86_64-linux-android'],
 ]) {
   env[`BINDGEN_EXTRA_CLANG_ARGS_${target}`] =

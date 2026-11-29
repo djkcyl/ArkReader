@@ -35,9 +35,14 @@ fn relevant(key: &str) -> bool {
         "cutin/characters/",
         "arts/charportraits/",
         "arts/ui/mainmission/",
+        "arts/ui/mixstory/",
+        "ui/[uc]mixstory/",
+        "ui/stage/zonegroup/panel_zone_group_mixstory",
+        "video/mixstory/",
         "arts/ui/storyreview/",
         "arts/ui/stage/hometheme/",
         "arts/loadingillusts/loading_interlock",
+        "arts/loadingillusts/default",
         "mouse/pc_mouse_mgr",
         "ui/activity/actfun/",
     ]
@@ -192,7 +197,7 @@ pub async fn build(data: &Path, source: &Source, progress: impl Fn(&str)) -> Res
     }
     Ok(Index {
         format: 1,
-        generator: crate::DECODER_REVISION.into(),
+        generator: crate::RESOURCE_REVISION.into(),
         source: source.manifest.as_ref().clone(),
         routing: RoutingManifest {
             bundle: name.clone(),

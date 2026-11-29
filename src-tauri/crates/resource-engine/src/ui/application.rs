@@ -11,6 +11,39 @@ use serde_json::json;
 use std::{collections::BTreeSet, sync::Arc};
 
 pub const BUNDLES: [&str; 2] = ["ui/[uc]common.ab", "ui/[uc]charsortfilter.ab"];
+pub const LOADING: &str = "arts/loadingillusts/default";
+
+pub async fn loading(index: &Index, source: &Source, store: Arc<MediaStore>) -> Result<String> {
+    let route = index
+        .routes
+        .get(LOADING)
+        .context("Official loading illustration missing")?;
+    let mut bundles = BTreeSet::from([route.bundle.clone()]);
+    bundles.extend(planning::dependencies(index, &bundles));
+    let mut inputs = Vec::new();
+    for name in bundles {
+        inputs.push((name.clone(), source.bundle(&name).await?));
+    }
+    let container = route
+        .container
+        .clone()
+        .context("Loading illustration has no container")?;
+    let cancel = source.cancellation();
+    crate::runtime::blocking(move || {
+        let env = Unity::open_named(&inputs, cancel)?;
+        let id = env
+            .containers
+            .get(&container.to_lowercase())
+            .and_then(|ids| {
+                ids.iter()
+                    .find(|&&id| env.object(id).is_ok_and(|o| o.class_id() == 213))
+            })
+            .context("Loading illustration sprite missing")?;
+        let (pixels, _) = media::sprite(&env, *id)?;
+        store.named_image("native-catalog-loading.png", &pixels)
+    })
+    .await?
+}
 
 /// Application controls use the same named prefab references as the client.
 /// The stored sprite border lets the host stretch panels without stretching corners.

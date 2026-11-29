@@ -1,3 +1,5 @@
+import './transfer-labels.css';
+
 export function resourceLabel(name: string): string {
   if (!name) return '';
   const filename = name.split('/').at(-1) ?? name;

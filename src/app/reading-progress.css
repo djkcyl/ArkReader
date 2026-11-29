@@ -51,13 +51,6 @@
 .reading-meter.is-complete progress::-webkit-progress-value {
   background: #62a194;
 }
-.reading-explainer {
-  display: block;
-  font-size: 10px;
-  color: #8b9da4;
-  margin-top: 5px;
-  line-height: 1.7;
-}
 .archive-card .reading-meter {
   margin-top: 13px;
   padding-top: 11px;
@@ -286,9 +279,6 @@
   }
   .reading-panel .shelf-story > .shelf-chapter-progress > progress {
     display: none;
-  }
-  .reading-explainer {
-    font-size: 9px;
   }
   .chapter-poster,
   .operator-detail .chapter-poster {

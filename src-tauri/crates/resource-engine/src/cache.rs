@@ -401,7 +401,7 @@ impl Cache {
     }
 }
 
-fn receipt_path(path: &Path) -> PathBuf {
+pub(crate) fn receipt_path(path: &Path) -> PathBuf {
     let mut receipt = path.as_os_str().to_os_string();
     receipt.push(".verified.json");
     receipt.into()

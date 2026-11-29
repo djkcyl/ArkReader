@@ -156,8 +156,9 @@ impl Metadata {
         let review = index::read_table(data, &index.review, source).await?;
         let entries = index::read_table(data, &index.entries, source).await?;
         crate::runtime::blocking(move || {
+            let review = tables::review(&review)?;
             Ok(Self {
-                review: tables::review(&review)?,
+                review,
                 entries: tables::story_entries(&entries)?,
                 operators: tables::operators(&raw["character_table"], &raw["handbook_info_table"])?,
                 factions: tables::factions(&raw["handbook_team_table"])?,

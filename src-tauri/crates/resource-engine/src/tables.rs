@@ -43,6 +43,7 @@ pub fn review(raw: &[u8]) -> Result<Vec<ReviewGroup>> {
                         story_dependence: f.optional_string(row, 12)?,
                         story_code: f.optional_string(row, 16)?,
                         story_name: f.optional_string(row, 18)?,
+                        story_pic: f.optional_string(row, 20)?,
                         story_info: f.optional_string(row, 22)?,
                         story_txt: f.optional_string(row, 26)?,
                         avg_tag: f.optional_string(row, 28)?,
@@ -50,6 +51,11 @@ pub fn review(raw: &[u8]) -> Result<Vec<ReviewGroup>> {
                         story_can_show: f.scalar(row, 14)?,
                         story_can_enter: f.scalar(row, 24)?,
                         unlock_type: f.scalar(row, 30)?,
+                        required_stages: f
+                            .vector(row, 40)?
+                            .into_iter()
+                            .map(|s| f.string(s, 4))
+                            .collect::<Result<_>>()?,
                     })
                 })
                 .collect::<Result<_>>()?;
@@ -62,6 +68,10 @@ pub fn review(raw: &[u8]) -> Result<Vec<ReviewGroup>> {
                 end_time: f.long(t, 14)?,
                 start_show_time: f.long(t, 16)?,
                 end_show_time: f.long(t, 18)?,
+                story_entry_pic_id: f.optional_string(t, 24)?,
+                story_pic_id: f.optional_string(t, 26)?,
+                story_main_color: f.optional_string(t, 28)?,
+                custom_type: f.scalar(t, 30)?,
                 stories,
             })
         })

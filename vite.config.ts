@@ -35,7 +35,10 @@ export default defineConfig(({ mode }): UserConfig => {
             : { main: resolve('index.html'), startup: resolve('startup.html') },
       },
     },
-    server: { proxy: { '/api': 'http://127.0.0.1:8017', '/media': 'http://127.0.0.1:8017' } },
+    server: {
+      proxy: { '/api': 'http://127.0.0.1:8017', '/media': 'http://127.0.0.1:8017' },
+      watch: { ignored: ['**/artifacts/**', '**/src-tauri/target/**'] },
+    },
     worker: { format: 'es' },
   };
 });

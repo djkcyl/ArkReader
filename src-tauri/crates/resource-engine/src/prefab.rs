@@ -219,9 +219,58 @@ impl<'a> Prefab<'a> {
             "Ambiguous prefab layout path: {path}"
         );
         let go = self.paths.get(path).context("Missing prefab layout path")?;
-        let id = self.by_object[go];
+        self.rect_object(*go)
+    }
+    pub fn rect_object(&self, go: ObjectId) -> Result<[f64; 4]> {
+        let id = self.by_object[&go];
         let [x, y, w, h] = self.box_inner(id, 0)?;
         Ok([x, self.size[1] - y - h, w, h])
+    }
+    /// Preserve authored duplicate siblings when exporting a complete UI tree.
+    /// The first keeps its Unity animation path; subsequent siblings get a suffix.
+    pub fn layout_path(&self, mut go: ObjectId) -> Result<String> {
+        let mut parts = Vec::new();
+        loop {
+            let object = &self.objects[&go];
+            let transform = self.by_object[&go];
+            let parent = self.transforms[&transform]
+                .father
+                .resolve(self.env, transform)?;
+            let mut name = object.name.clone();
+            if let Some(parent) = parent.and_then(|id| self.transforms.get(&id)) {
+                let mut same = 0;
+                for child in &parent.children {
+                    let Some(id) = child.resolve(self.env, transform)? else {
+                        continue;
+                    };
+                    if id == transform {
+                        break;
+                    }
+                    if let Some(other) = self
+                        .transforms
+                        .get(&id)
+                        .and_then(|t| t.game_object.resolve(self.env, id).ok().flatten())
+                        .and_then(|id| self.objects.get(&id))
+                    {
+                        same += usize::from(other.name == object.name);
+                    }
+                }
+                if same > 0 {
+                    name.push_str(&format!("@{same}"));
+                }
+            }
+            parts.push(name);
+            let Some(parent) = parent.and_then(|id| self.transforms.get(&id).map(|t| (id, t)))
+            else {
+                break;
+            };
+            let Some(id) = parent.1.game_object.resolve(self.env, parent.0)? else {
+                break;
+            };
+            go = id;
+        }
+        parts.reverse();
+        Ok(parts.join("/"))
     }
     pub fn component(
         &self,

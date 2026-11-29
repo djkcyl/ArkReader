@@ -17,11 +17,6 @@
 body.mobile-app #desktop-downloads .desktop-page-heading > div:first-child {
   flex: 1 1 auto;
 }
-.download-eyebrow {
-  font-size: 10px;
-  letter-spacing: 3px;
-  color: #71838c;
-}
 .downloads h1 {
   margin: 10px 0 0;
   color: #242b30;
@@ -141,11 +136,6 @@ body.mobile-app #desktop-downloads .desktop-page-heading > div:first-child {
   font-size: 13px;
   color: #3a626f;
   text-underline-offset: 4px;
-}
-.download-note {
-  color: #647985;
-  font-size: 13px;
-  line-height: 1.8;
 }
 #ios-notice {
   margin: 0 0 22px;

@@ -21,11 +21,16 @@ import app.tauri.plugin.Plugin
 class PlayerModeArgs {
     var playing: Boolean = false
 }
+@InvokeArg
+class CatalogModeArgs {
+    var active: Boolean = false
+}
 
 @TauriPlugin
 class ArkReaderPlugin(private val activity: Activity) : Plugin(activity) {
     private var webView: WebView? = null
     private var playing = false
+    private var catalog = false
     private var originalOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
     override fun load(webView: WebView) {
@@ -75,12 +80,27 @@ class ArkReaderPlugin(private val activity: Activity) : Plugin(activity) {
         val args = invoke.parseArgs(PlayerModeArgs::class.java)
         activity.runOnUiThread {
             playing = args.playing
-            activity.requestedOrientation = if (playing) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else originalOrientation
-            if (playing) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            updateBars()
+            updateMode()
             invoke.resolve()
         }
+    }
+
+    @Command
+    fun catalogMode(invoke: Invoke) {
+        val args = invoke.parseArgs(CatalogModeArgs::class.java)
+        activity.runOnUiThread {
+            catalog = args.active
+            updateMode()
+            invoke.resolve()
+        }
+    }
+
+    private fun updateMode() {
+        val immersive = playing || catalog
+        activity.requestedOrientation = if (immersive) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else originalOrientation
+        if (immersive) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        updateBars()
     }
 
     @Command
@@ -101,7 +121,7 @@ class ArkReaderPlugin(private val activity: Activity) : Plugin(activity) {
         val controller = WindowInsetsControllerCompat(activity.window, view)
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller.isAppearanceLightStatusBars = false
-        if (playing) controller.hide(WindowInsetsCompat.Type.systemBars())
+        if (playing || catalog) controller.hide(WindowInsetsCompat.Type.systemBars())
         else controller.show(WindowInsetsCompat.Type.systemBars())
         ViewCompat.requestApplyInsets(view)
     }

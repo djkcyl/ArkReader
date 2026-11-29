@@ -6,6 +6,7 @@ import {
   customDisturbUIProgram,
 } from './ui-custom-disturb';
 import { colorDodgeUIProgram } from './ui-color-dodge';
+import { flowLineUIProgram } from './ui-flow-line';
 import { uiTransform } from './ui-transform';
 import { sampleKeys, type CurveKey } from './particle-math';
 import {
@@ -47,6 +48,7 @@ export interface KVMaterial {
     | 'alpha'
     | 'spine'
     | 'dodge'
+    | 'flow'
     | 'customDisturb';
   constants: number[];
   locations?: Record<
@@ -501,6 +503,11 @@ export class AnimatedKVRenderer {
   readonly gl: WebGL2RenderingContext;
   private programs: Record<string, WebGLProgram> = {};
   private textures = new Map<string, WebGLTexture>();
+  releaseTexture(key: string): void {
+    const texture = this.textures.get(key);
+    if (texture) this.gl.deleteTexture(texture);
+    this.textures.delete(key);
+  }
   private buffer: WebGLBuffer;
   private white: WebGLTexture;
   private black: WebGLTexture;
@@ -554,11 +561,11 @@ export class AnimatedKVRenderer {
     for (const texture of this.textImages.get(kv)?.values() ?? []) g.deleteTexture(texture);
     this.textImages.set(kv, images);
   };
-  constructor() {
+  constructor(private readonly transparent = false) {
     const g = this.canvas.getContext('webgl2', {
-      alpha: false,
+      alpha: transparent,
       stencil: true,
-      premultipliedAlpha: false,
+      premultipliedAlpha: transparent,
       antialias: false,
       preserveDrawingBuffer: true,
     });
@@ -575,6 +582,7 @@ export class AnimatedKVRenderer {
     for (const [name, body] of Object.entries({
       customDisturb: customDisturbUIProgram,
       dodge: colorDodgeUIProgram,
+      flow: flowLineUIProgram,
       common: commonUIProgram,
       commonClip: commonClipUIProgram,
       disturb: disturbUIProgram,
@@ -818,7 +826,9 @@ export class AnimatedKVRenderer {
     g.activeTexture(g.TEXTURE0);
     g.bindTexture(g.TEXTURE_2D, this.background);
     g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 1);
+    g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, this.transparent ? 1 : 0);
     g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, context.canvas);
+    g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
     g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR);
     g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
     g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
@@ -947,7 +957,7 @@ export class AnimatedKVRenderer {
             const tint = draw.color.map(nativeColorUnit);
             tint[3] *= alpha;
             g.enable(g.BLEND);
-            g.blendFunc(g.ONE, g.ONE_MINUS_SRC_ALPHA);
+            this.blend(g.ONE, g.ONE_MINUS_SRC_ALPHA);
             this.submit(
               vertices,
               tint,
@@ -986,7 +996,7 @@ export class AnimatedKVRenderer {
             const tint = draw.color.map(nativeColorUnit);
             tint[3] *= alpha;
             g.enable(g.BLEND);
-            g.blendFunc(g.SRC_ALPHA, material.dst === 1 ? g.ONE : g.ONE_MINUS_SRC_ALPHA);
+            this.blend(g.SRC_ALPHA, material.dst === 1 ? g.ONE : g.ONE_MINUS_SRC_ALPHA);
             this.submit(
               vertices,
               tint,
@@ -1053,7 +1063,7 @@ export class AnimatedKVRenderer {
           } as KVMaterial)
         : kvMaterial(kv, n, bindings);
       g.enable(g.BLEND);
-      g.blendFunc(g.SRC_ALPHA, material?.dst === 1 ? g.ONE : g.ONE_MINUS_SRC_ALPHA);
+      this.blend(g.SRC_ALPHA, material?.dst === 1 ? g.ONE : g.ONE_MINUS_SRC_ALPHA);
       this.submit(
         vertices,
         color,
@@ -1070,9 +1080,15 @@ export class AnimatedKVRenderer {
     if (g.getError() !== g.NO_ERROR) throw new Error('动画 CG GPU 绘制失败');
     context.save();
     context.resetTransform();
+    if (this.transparent) context.globalCompositeOperation = 'copy';
     context.drawImage(this.canvas, 0, 0);
     context.restore();
     this.frames++;
+  }
+  private blend(source: number, destination: number) {
+    const g = this.gl;
+    if (this.transparent) g.blendFuncSeparate(source, destination, g.ONE, g.ONE_MINUS_SRC_ALPHA);
+    else g.blendFunc(source, destination);
   }
   dispose() {
     this.gl.getExtension('WEBGL_lose_context')?.loseContext();

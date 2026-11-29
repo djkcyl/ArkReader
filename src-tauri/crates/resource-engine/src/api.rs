@@ -40,8 +40,10 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/resource-source", post(select_source))
         .route("/api/storage", get(storage))
         .route("/api/import", post(initialize))
-        .route("/api/cache/clear", post(clear))
+        .route("/api/storage/cleanup", post(clear))
         .route("/api/catalog", get(catalog))
+        .route("/api/native-catalog", get(native_catalog))
+        .route("/api/native-catalog/prepare", post(prepare_native_catalog))
         .route("/api/profile", get(profile))
         .route("/api/filter-profile", get(filters))
         .route("/api/blocker-profile", get(blocker))
@@ -88,9 +90,11 @@ async fn storage(
 async fn initialize(State(engine): Shared) -> Result<Json<Value>> {
     Ok(Json(engine.start(false)?.snapshot(false)))
 }
-async fn clear(State(engine): Shared) -> Result<Json<Value>> {
-    engine.clear_cache().await?;
-    Ok(Json(json!({"cleared":true})))
+async fn clear(
+    State(engine): Shared,
+    Json(body): Json<crate::storage::Cleanup>,
+) -> Result<Json<Value>> {
+    Ok(Json(engine.start_cleanup(body).await?.snapshot(false)))
 }
 async fn catalog(State(engine): Shared) -> Result<Json<Value>> {
     let current = engine.current().await?;
@@ -107,6 +111,20 @@ async fn catalog(State(engine): Shared) -> Result<Json<Value>> {
 }
 async fn profile(State(engine): Shared) -> Result<Json<Value>> {
     Ok(Json(engine.current().await?.base.profile.clone()))
+}
+async fn native_catalog(State(engine): Shared) -> Result<Json<Value>> {
+    let data = engine.native_catalog(&engine.current().await?).await?;
+    Ok(Json(
+        serde_json::to_value(data.as_ref()).map_err(anyhow::Error::from)?,
+    ))
+}
+async fn prepare_native_catalog(
+    State(engine): Shared,
+    Json(body): Json<crate::native_catalog::Request>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        engine.start_native_catalog(body).await?.snapshot(false),
+    ))
 }
 async fn filters(State(engine): Shared) -> Result<Json<Value>> {
     Ok(Json(engine.current().await?.base.filters.clone()))

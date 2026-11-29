@@ -1,8 +1,9 @@
 import type { TransferSummary } from './resource-api';
 import { loadingProgress, type LoadingState } from './loading-progress';
-import './qol.css';
+import './loading-view.css';
 import { resourceLabel, transferSpeed, renderTransfers } from './transfer-labels';
 import type { ScriptCompatibility } from '../core/script-compatibility';
+import { isMobile } from './platform';
 
 export class LoadingView {
   readonly root = document.createElement('section');
@@ -40,7 +41,7 @@ export class LoadingView {
           <progress id="load-progress" max="1" value="0" aria-label="总准备进度"></progress>
           <p id="load-detail"></p>
           <p id="load-transfer-summary"></p>
-          <div id="load-transfers" aria-label="当前并发下载" hidden></div>
+          <div id="load-transfers" aria-label="当前资源传输" hidden></div>
           <p id="load-hint" hidden></p>
           <details id="load-error-details" hidden>
             <summary>查看错误详情</summary>
@@ -57,6 +58,7 @@ export class LoadingView {
     current.id = 'load-resource';
     this.el('load-message').parentElement!.after(current);
     this.button('load-cancel').onclick = () => this.cancel();
+    window.addEventListener('arkreader-mobile-viewport', () => this.fit());
     document.addEventListener(
       'keydown',
       (event) => {
@@ -75,15 +77,20 @@ export class LoadingView {
   private button(id: string) {
     return this.el(id) as HTMLButtonElement;
   }
-  show(title: string, cancel: () => void, aboveFullscreen = false) {
+  show(
+    title: string,
+    cancel: () => void,
+    options: { fullscreen?: boolean; native?: boolean } = {},
+  ) {
     this.cancel = cancel;
     this.started = performance.now();
     this.root.hidden = false;
     this.root.classList.remove('load-failed');
+    this.root.classList.toggle('loading-native', !!options.native);
     this.progress = 0;
     this.step = 0;
     this.transfers = undefined;
-    if (aboveFullscreen && typeof this.root.showPopover === 'function') {
+    if (options.fullscreen && typeof this.root.showPopover === 'function') {
       this.root.setAttribute('popover', 'manual');
       this.root.classList.add('loading-fullscreen');
       this.root.showPopover();
@@ -98,6 +105,7 @@ export class LoadingView {
     this.el('load-hint').textContent = '';
     (this.el('load-error-details') as HTMLDetailsElement).open = false;
     this.update({ phase: 'queue', message: '正在准备播放…', done: 0, total: 0 });
+    this.fit();
     this.root.querySelector('.loading-content')!.scrollTop = 0;
     clearInterval(this.timer);
     this.timer = setInterval(() => {
@@ -106,8 +114,23 @@ export class LoadingView {
     }, 100);
     this.button('load-cancel').focus();
   }
+  private fit(): void {
+    if (this.root.hidden) return;
+    this.root.classList.remove('loading-native-rotated');
+    this.root.dataset.stageRotated = 'false';
+    if (!isMobile || !this.root.classList.contains('loading-native')) return;
+    const box = this.root.getBoundingClientRect();
+    if (box.height <= box.width) return;
+    this.root.style.setProperty('--load-frame-left', `${box.right}px`);
+    this.root.style.setProperty('--load-frame-top', `${box.top}px`);
+    this.root.style.setProperty('--load-frame-width', `${box.height}px`);
+    this.root.style.setProperty('--load-frame-height', `${box.width}px`);
+    this.root.classList.add('loading-native-rotated');
+    this.root.dataset.stageRotated = 'true';
+  }
   update(state: LoadingState) {
     if (this.root.hidden) return;
+    this.root.dataset.phase = state.phase;
     const index = ['started', 'seek'].includes(state.phase)
       ? 3
       : ['decode', 'ready'].includes(state.phase)
@@ -132,17 +155,37 @@ export class LoadingView {
     this.el('load-detail').textContent =
       state.phase === 'seek'
         ? `跳转进度 ${state.done}% · 正在恢复画面与分支`
-        : state.phase === 'decode'
+        : state.phase === 'decode' && state.total
           ? `画面与声音：${state.done} / ${state.total} 项`
-          : transfers?.totalFiles
-            ? `资源已就绪 ${transfers.readyFiles} / ${transfers.totalFiles} · 已缓存 ${transfers.cachedFiles} 个`
-            : state.total
-              ? `已完成 ${state.done} / ${state.total} 项`
-              : '正在统计所需资源…';
+          : state.phase === 'convert' && state.total
+            ? `解包与转换：${state.done} / ${state.total} 个资源包已完成`
+            : state.phase === 'verify' && state.total
+              ? `播放检查：${state.done} / ${state.total} 项`
+              : state.phase === 'started'
+                ? '画面、声音和播放界面已就绪'
+                : transfers?.totalFiles
+                  ? `资源已就绪 ${transfers.readyFiles} / ${transfers.totalFiles} · 已缓存 ${transfers.cachedFiles} 个`
+                  : state.total
+                    ? `已完成 ${state.done} / ${state.total} 项`
+                    : '正在统计所需资源…';
     this.el('load-transfer-summary').textContent = transfers?.totalFiles
-      ? `${transferSpeed(transfers.bytesPerSecond)} · 累计下载 ${(transfers.downloadedBytes / 1048576).toFixed(1)} MB · 并发 ${transfers.activeDownloads} / 4`
+      ? [
+          `资源包 ${transfers.readyFiles} / ${transfers.totalFiles} 已就绪`,
+          `复用缓存 ${transfers.cachedFiles} 个`,
+          `本次下载 ${(transfers.downloadedBytes / 1048576).toFixed(1)} MB`,
+          transfers.activeDownloads
+            ? `${transferSpeed(transfers.bytesPerSecond)} · ${transfers.activeDownloads} 个正在下载`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
       : '';
-    renderTransfers(this.el('load-transfers'), transfers);
+    renderTransfers(
+      this.el('load-transfers'),
+      state.transfers
+        ? { ...state.transfers, items: state.transfers.items.slice(0, 4) }
+        : undefined,
+    );
     if (state.phase === 'seek') {
       this.el('load-transfer-summary').textContent = '';
       this.el('load-transfers').hidden = true;

@@ -1,7 +1,7 @@
 #[cfg(not(target_os = "emscripten"))]
 use crate::apk::{Archive, Member, DATA};
 #[cfg(not(target_os = "emscripten"))]
-use crate::cache::{resource_path, safe_path};
+use crate::cache::resource_path;
 use crate::net::Client;
 use crate::{
     artifacts,
@@ -20,7 +20,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use tokio::{io::AsyncWriteExt, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -129,12 +129,14 @@ pub struct ClientAssets {
     slots: Arc<Semaphore>,
     observer: Option<Arc<dyn Observer>>,
     allow_network: bool,
+    accessed: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
 impl ClientAssets {
     pub fn with_progress(&self, progress: Arc<Progress>) -> Self {
         Self {
             cancel: progress.cancel.clone(),
             observer: Some(progress),
+            accessed: Arc::new(Mutex::new(BTreeSet::new())),
             ..self.clone()
         }
     }
@@ -222,15 +224,6 @@ impl ClientAssets {
         allow_network: bool,
     ) -> Result<Self> {
         let cache = Arc::new(Cache::new(data.join("client"))?);
-        let directory = safe_path(&cache.root, FILES)?;
-        let old = safe_path(&cache.root, "Windows")?;
-        if !directory.exists() && old.is_dir() {
-            ensure!(
-                old.canonicalize()?.parent() == Some(cache.root.as_path()),
-                "Client cache escaped its root"
-            );
-            fs::rename(old, &directory)?;
-        }
         let record = cache.path(FILES, "source.json")?;
         let lock = source::path_lock(&record)?;
         let _guard = tokio::select! {biased;_=cancel.cancelled()=>return Err(crate::error::Error::Cancelled.into()),g=lock.lock()=>g};
@@ -271,6 +264,7 @@ impl ClientAssets {
             slots: Arc::new(Semaphore::new(4)),
             observer: None,
             allow_network,
+            accessed: Arc::new(Mutex::new(BTreeSet::new())),
         })
     }
     #[cfg(target_os = "emscripten")]
@@ -316,6 +310,7 @@ impl ClientAssets {
             slots: Arc::new(Semaphore::new(4)),
             observer: None,
             allow_network,
+            accessed: Arc::new(Mutex::new(BTreeSet::new())),
         })
     }
     fn cached_path(&self, name: &str) -> Result<PathBuf> {
@@ -330,6 +325,9 @@ impl ClientAssets {
     pub async fn file(&self, name: &str) -> Result<PathBuf> {
         self.trace(name, TransferState::Checking, None, None);
         let result = self.file_inner(name).await;
+        if let Ok(path) = &result {
+            self.accessed.lock().unwrap().insert(path.clone());
+        }
         self.trace(
             name,
             if result.is_ok() {
@@ -341,6 +339,9 @@ impl ClientAssets {
             None,
         );
         result
+    }
+    pub(crate) fn accessed_files(&self) -> Vec<PathBuf> {
+        self.accessed.lock().unwrap().iter().cloned().collect()
     }
     async fn file_inner(&self, name: &str) -> Result<PathBuf> {
         checkpoint(&self.cancel)?;
@@ -431,7 +432,8 @@ impl ClientAssets {
                 .cache
                 .verify(&payload, &entry, &this.cancel, expected.as_deref())?;
             checkpoint(&this.cancel)?;
-            fs::rename(&payload, &target)?;
+            fs::rename(&payload, &target)
+                .with_context(|| format!("保存客户端资源 {}", entry.name))?;
             this.cache.receipt(&target, &entry, &hash)?;
             drop(staging);
             Ok::<_, anyhow::Error>(())
@@ -485,7 +487,8 @@ impl ClientAssets {
                 let path = self.file(name).await?;
                 let label = name.clone();
                 let objects = crate::runtime::blocking(move || {
-                    let env = unity::open(&path)?;
+                    let env = unity::open(&path)
+                        .with_context(|| format!("索引客户端资源 {}", path.display()))?;
                     Ok::<_, anyhow::Error>(
                         env.objects()
                             .filter(|o| matches!(o.class_id(), 128 | 213))
@@ -506,7 +509,7 @@ impl ClientAssets {
                         objects,
                     },
                 );
-                write_json(&index_path, &saved)?;
+                write_json(&index_path, &saved).context("保存客户端对象索引")?;
             }
             for object in &saved.files[name].objects {
                 if let Some(rows) = result.get_mut(&(object.class_id, object.name.clone())) {

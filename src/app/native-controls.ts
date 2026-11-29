@@ -283,10 +283,7 @@ class AppSelect implements Control {
   private supportsPopover = typeof this.list.showPopover === 'function';
   private label = document.createElement('span');
   private options: HTMLButtonElement[] = [];
-  private observer = new MutationObserver(() => {
-    this.sync();
-    if (this.open) this.populate();
-  });
+  private observer = new MutationObserver(() => this.sync());
   private search = '';
   private searchedAt = 0;
   constructor(readonly input: HTMLSelectElement) {
@@ -414,6 +411,7 @@ class AppSelect implements Control {
     this.list.replaceChildren(...this.options);
   }
   private show(): void {
+    this.sync();
     if (this.input.disabled || this.open) return;
     this.populate();
     const box = this.button.getBoundingClientRect();
@@ -473,6 +471,7 @@ class AppSelect implements Control {
     this.button.disabled = this.input.disabled;
     this.button.setAttribute('aria-expanded', String(this.open));
     if (this.input.disabled) this.close();
+    if (this.open) this.populate();
   };
   dispose(): void {
     this.close();
@@ -555,7 +554,7 @@ export async function mountApplicationControls(): Promise<void> {
       '#intro button,.desktop-page button,#operator-filter-dialog button,#app-loading button,#home-music-panel button,.playback-heading button,#version-notice button',
     )) {
       if (
-        button.closest('.ark-select') ||
+        button.closest('.ark-select,.native-catalog-host') ||
         button.matches(
           '.archive-card,.story-track,#catalog-nav button,.shelf-story,.shelf-restart,.filter-unlimited,[data-unlimited],#operator-filter-reset,.downloads button',
         )

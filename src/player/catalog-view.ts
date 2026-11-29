@@ -6,6 +6,8 @@ import type { OperatorFilterOptions, OperatorMetadata } from '../app/operator-fi
 import { libraryHeading } from '../app/library-heading';
 import { isWeb } from '../app/platform';
 import externalArrow from '../app/external-arrow.svg?raw';
+import { NativeCatalogView } from '../app/native-catalog';
+import { catalogScroll } from '../app/native-catalog-gestures';
 
 export interface CatalogStory {
   id: string;
@@ -37,6 +39,7 @@ interface CatalogGroup {
   operator?: CatalogStory['operator'];
 }
 export interface CatalogData {
+  version?: string;
   stories: CatalogStory[];
   categories?: { id: string; name: string }[];
   groups?: CatalogGroup[];
@@ -86,11 +89,14 @@ export class CatalogView {
   private cached = new Set<string>();
   private filters: OperatorFilterView;
   private directoryScroll = 0;
+  private native: NativeCatalogView;
+  private nativeButton: HTMLButtonElement;
+  private returnToNative?: boolean;
   constructor(
     private root: HTMLElement,
     private start: HTMLButtonElement,
     reload: () => void,
-    private play?: () => void,
+    private play?: (story?: string) => void,
   ) {
     root.innerHTML = /* HTML */ `<div class="archive-body">
         <nav id="catalog-nav" aria-label="剧情分类"></nav>
@@ -123,6 +129,28 @@ export class CatalogView {
     this.retry = root.querySelector('#catalog-retry')!;
     this.heading = root.querySelector('#catalog-heading')!;
     this.back = root.querySelector('#catalog-back')!;
+    this.nativeButton = el('button', 'catalog-native-toggle', '原版模式');
+    this.nativeButton.type = 'button';
+    heading.actions.prepend(this.nativeButton);
+    this.native = new NativeCatalogView(
+      root,
+      (id, story) => {
+        if (story) {
+          this.play?.(story);
+          return;
+        }
+        const group = this.groups.find((group) => group.id === id);
+        if (group?.stories[0]) this.select(group.stories[0].id);
+      },
+      (active) => {
+        this.nativeButton.setAttribute('aria-pressed', String(active));
+        this.root
+          .closest('#library-catalog')
+          ?.classList.toggle('catalog-immersive', this.native.preferred);
+        this.updateSelection();
+      },
+    );
+    this.nativeButton.onclick = () => void this.native.show(this.opened?.id);
     this.filters = new OperatorFilterView(
       () => this.render(),
       () =>
@@ -143,6 +171,10 @@ export class CatalogView {
       const group = this.opened?.id;
       this.opened = undefined;
       this.render();
+      if (this.native.preferred) {
+        void this.native.show(group);
+        return;
+      }
       this.scrollPane.scrollTop = this.directoryScroll;
       const card = [...this.content.querySelectorAll<HTMLButtonElement>('[data-group]')].find(
         (node) => node.dataset.group === group,
@@ -186,6 +218,33 @@ export class CatalogView {
   get selectedId(): string {
     return this.selected;
   }
+  get nativeMode(): boolean {
+    return this.native.preferred && !this.root.closest<HTMLElement>('#library-catalog')?.hidden;
+  }
+  backNative(): boolean {
+    return this.native.handleBack();
+  }
+  selectForPlayback(id: string): boolean {
+    if (!this.data.stories.some((story) => story.id === id)) return false;
+    this.selected = id;
+    return true;
+  }
+  suspendForPlayback(): Promise<void> {
+    this.returnToNative ??= this.native.visible;
+    this.native.hide(false, this.native.visible);
+    this.root.closest('#library-catalog')?.classList.remove('catalog-immersive');
+    return this.native.whenIdle();
+  }
+  restoreAfterPlayback(): void {
+    const native = this.returnToNative;
+    this.returnToNative = undefined;
+    if (native) void this.native.show();
+    else
+      this.root
+        .closest('#library-catalog')
+        ?.classList.toggle('catalog-immersive', this.native.preferred);
+    this.updateSelection();
+  }
   private get scrollPane(): HTMLElement {
     return document.body.classList.contains('mobile-app')
       ? (this.root.closest<HTMLElement>('#intro') ?? this.content)
@@ -201,6 +260,7 @@ export class CatalogView {
   }
   setReadingProgress(ledger: ProgressLedger): void {
     this.reading = ledger;
+    this.native.setProgress(ledger);
     if (document.body.classList.contains('playing')) return;
     for (const node of this.root.querySelectorAll<HTMLElement>('[data-progress-story]'))
       node.replaceWith(
@@ -239,6 +299,7 @@ export class CatalogView {
   load(data: CatalogData, requested?: string | null): void {
     if (!Array.isArray(data.stories)) throw new Error('目录格式不正确');
     this.data = data;
+    this.native.setCatalog(data);
     this.groups = data.groups ?? [];
     this.filters.configure(data.operatorFilters ?? undefined);
     if (!this.groups.length && data.stories.length)
@@ -264,6 +325,7 @@ export class CatalogView {
     if (this.opened) this.category = this.opened.category;
     this.ready = true;
     this.render();
+    if (!requested && this.native.preferred) void this.native.show();
     if (requested) document.dispatchEvent(new Event('arkreader-show-catalog'));
     if (requested && !wanted)
       this.details.textContent = '此链接对应的剧情不在当前目录中，请选择其他剧情。';
@@ -274,6 +336,7 @@ export class CatalogView {
   select(id: string): boolean {
     const group = this.groups.find((g) => g.stories.some((row) => row.id === id));
     if (!group) return false;
+    this.native.hide();
     clearTimeout(this.searchTimer);
     this.search.value = '';
     this.selected = id;
@@ -627,7 +690,7 @@ export class CatalogView {
       const title = el('span', 'track-title');
       title.append(el('strong', '', row.title ?? row.label));
       if (row.variant) title.append(el('small', '', row.variant));
-      const cacheMark = el('span', 'story-cache-mark', '已缓存');
+      const cacheMark = el('span', 'story-cache-mark', '已下载');
       cacheMark.dataset.cachedStory = row.id;
       cacheMark.hidden = !this.cached.has(row.id);
       title.querySelector('strong')!.append(cacheMark);
@@ -659,16 +722,28 @@ export class CatalogView {
     }
     chapter.append(poster, list);
     this.content.append(chapter);
+    if (this.native.preferred)
+      for (const pane of [poster, list])
+        catalogScroll(
+          pane,
+          'y',
+          () => false,
+          () => 1,
+          () => this.native.preferred,
+        );
   }
   private updateSelection(): void {
-    const row = this.data.stories.find((s) => s.id === this.selected);
-    this.start.disabled = !this.ready || !row || !this.opened;
+    const row = (this.native.preferred ? this.data.stories : this.opened?.stories)?.find(
+        (s) => s.id === this.selected,
+      ),
+      chapterOpen = !!this.opened && !this.native.visible;
+    this.start.disabled = !this.ready || !row || !chapterOpen;
     this.details.textContent = this.opened
       ? (row?.label ?? '请选择一段剧情')
       : '选择档案，查看章节剧情';
     for (const button of this.content.querySelectorAll<HTMLButtonElement>('[data-story]'))
       button.setAttribute('aria-pressed', String(button.dataset.story === this.selected));
-    this.root.closest('#intro')?.classList.toggle('chapter-open', !!this.opened);
+    this.root.closest('#intro')?.classList.toggle('chapter-open', chapterOpen);
     try {
       if (!isWeb)
         localStorage.setItem(
@@ -683,7 +758,7 @@ export class CatalogView {
     } catch {}
     document.dispatchEvent(
       new CustomEvent('catalog-selection', {
-        detail: { id: this.opened ? row?.id : null, label: this.opened ? row?.label : null },
+        detail: { id: chapterOpen ? row?.id : null, label: chapterOpen ? row?.label : null },
       }),
     );
   }

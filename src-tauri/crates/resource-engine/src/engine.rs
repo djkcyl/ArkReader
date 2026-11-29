@@ -1,22 +1,18 @@
 use crate::{
     artifacts::{self, Artifacts},
-    artwork::{self, Art},
     cache::{safe_path, write_json},
-    catalog::{self, Catalog, Metadata},
+    catalog::{Catalog, Metadata},
     client_assets::ClientAssets,
     export::Exporter,
     index,
     jobs::Jobs,
-    materials,
     media::{ImageFile, MediaStore},
     model::Index,
-    music::{self, Music},
+    music::Music,
     planning,
     progress::{Kind, Phase, Progress},
     source::{self, Manifest, Origin, Source},
     stories::Stories,
-    ui,
-    unity::Unity,
     updates::{self, Update},
 };
 use anyhow::{ensure, Context, Result};
@@ -25,7 +21,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock,
@@ -53,6 +49,8 @@ pub struct Version {
     pub source: Source,
     pub client: ClientAssets,
     pub base: Arc<Base>,
+    pub(crate) native_catalog: tokio::sync::OnceCell<Arc<crate::native_catalog::Catalog>>,
+    pub(crate) download_bindings: OnceLock<crate::story_cache::Bindings>,
 }
 #[derive(Serialize, Deserialize)]
 struct StoredIndex {
@@ -74,8 +72,8 @@ pub struct Engine {
     version: RwLock<Option<Arc<Version>>>,
     update: Mutex<Update>,
     ready: AtomicBool,
-    playing: AtomicBool,
-    music_files: Mutex<BTreeSet<String>>,
+    pub(crate) playing: AtomicBool,
+    pub(crate) shared_files: Mutex<BTreeSet<String>>,
     pub(crate) cache_store: Mutex<crate::story_cache::Store>,
 }
 impl Engine {
@@ -122,7 +120,7 @@ impl Engine {
             update: Mutex::new(Update::default()),
             ready: AtomicBool::new(false),
             playing: AtomicBool::new(false),
-            music_files: Mutex::new(BTreeSet::new()),
+            shared_files: Mutex::new(BTreeSet::new()),
             cache_store,
         }))
     }
@@ -328,7 +326,14 @@ impl Engine {
         let source = Source::new(self.data.join("cache"), request, job.cancel.clone())?
             .with_progress(job.clone());
         let same = cached.is_some_and(|index| {
-            index.generator == crate::DECODER_REVISION && index.source.entries == manifest.entries
+            index.generator == crate::RESOURCE_REVISION
+                && index.source.entries.len() == manifest.entries.len()
+                && index.source.entries.iter().all(|(name, e)| {
+                    manifest
+                        .entries
+                        .get(name)
+                        .is_some_and(|current| current.content_identity() == e.content_identity())
+                })
         });
         job.phase(Phase::Index, "读取剧情索引…", 0, 1, "");
         let mut index = if same {
@@ -341,7 +346,7 @@ impl Engine {
         };
         index.source = manifest;
         let index = Arc::new(index);
-        job.phase(Phase::BasePlan, "准备基础资源…", 0, 1, "");
+        job.phase(Phase::BasePlan, "读取常用资源缓存…", 0, 1, "");
         let client = ClientAssets::open_mode(
             &self.data,
             &index.source.client_version,
@@ -351,9 +356,14 @@ impl Engine {
         .await?
         .with_progress(job.clone());
         let key = artifacts::fingerprint(&(
-            crate::DECODER_REVISION,
+            crate::RESOURCE_REVISION,
             &index.source.platform,
-            &index.source.entries,
+            index
+                .source
+                .entries
+                .iter()
+                .map(|(name, e)| (name, e.content_identity()))
+                .collect::<BTreeMap<_, _>>(),
             &index.routing.sha256,
             &client.identity.manifest_sha256,
         ))?;
@@ -366,19 +376,13 @@ impl Engine {
         let saved =
             crate::runtime::blocking(move || artifacts.restore("base", &lookup, &runtime, &cancel))
                 .await??;
-        let base = if let Some(saved) = saved {
+        job.extra("baseCacheHit", json!(saved.is_some()));
+        let mut base: Base = if let Some(saved) = saved {
             job.phase(Phase::BaseVerify, "常用资源已就绪", 1, 1, "界面与目录");
             serde_json::from_value(saved)?
         } else {
-            let mut base = self.prepare_base(&index, &source, &client, job).await?;
-            let mut files = Vec::new();
-            for entry in fs::read_dir(&self.store.directory)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    files.push(format!("media/{}", entry.file_name().to_string_lossy()));
-                }
-            }
-            base.files = files.iter().cloned().collect();
+            let base = self.prepare_base(&index, &source, &client, job).await?;
+            let files = base.files.iter().cloned().collect::<Vec<_>>();
             let artifacts = self.artifacts.clone();
             let runtime = self.runtime.clone();
             let cancel = job.cancel.clone();
@@ -390,196 +394,24 @@ impl Engine {
             .await??;
             base
         };
+        base.catalog.version = index.source.version.clone();
+        for (file, profile) in [
+            ("native-filter-profile.json", &mut base.filters),
+            ("native-blocker-profile.json", &mut base.blocker),
+        ] {
+            if profile["version"] != index.source.version {
+                profile["version"] = index.source.version.clone().into();
+                self.store.named(file, &serde_json::to_vec(profile)?)?;
+            }
+        }
         Ok(Version {
             content_key: key,
             index,
             source: source.detached(self.cancel.clone()),
             client: client.detached(self.cancel.clone()),
             base: Arc::new(base),
-        })
-    }
-
-    async fn table(index: &Index, source: &Source, name: &str) -> Result<Vec<u8>> {
-        let routes = index
-            .routes
-            .iter()
-            .filter(|(key, _)| {
-                key.strip_prefix("gamedata/excel/")
-                    .is_some_and(|key| index::table_name(key, name))
-            })
-            .map(|(_, route)| route)
-            .collect::<Vec<_>>();
-        ensure!(
-            routes.len() == 1,
-            "Official metadata table is not unique: {name}"
-        );
-        index::read_route(source, routes[0]).await
-    }
-
-    async fn prepare_base(
-        &self,
-        index: &Arc<Index>,
-        source: &Source,
-        client: &ClientAssets,
-        job: &Arc<Progress>,
-    ) -> Result<Base> {
-        let mut bundles = BTreeSet::from([
-            "avg/[uc]common.ab".to_owned(),
-            "arts/avg_shader_profile.ab".into(),
-            ui::widgets::SETTINGS.into(),
-        ]);
-        bundles.extend(ui::application::BUNDLES.iter().map(|s| s.to_string()));
-        bundles.insert(
-            index
-                .routes
-                .get(ui::cursor::RESOURCE)
-                .context("Official cursor route missing")?
-                .bundle
-                .clone(),
-        );
-        let sound = ui::audio::plan(index, source).await?;
-        bundles.extend(sound.bundles.keys().cloned());
-        let deps = planning::dependencies(index, &bundles);
-        bundles.extend(deps);
-        job.phase(
-            Phase::UiDownload,
-            "下载播放界面资源…",
-            0,
-            bundles.len(),
-            "播放器界面",
-        );
-        job.plan(bundles.iter().map(|name| {
-            (
-                source.transfer_key(name),
-                name.clone(),
-                source.manifest.entries[name].total_size,
-            )
-        }));
-        source
-            .prefetch(&bundles.iter().cloned().collect::<Vec<_>>(), 4)
-            .await?;
-        let common_path = source.bundle("avg/[uc]common.ab").await?;
-        let cancel = job.cancel.clone();
-        let common =
-            Arc::new(crate::runtime::blocking(move || Unity::open(&[common_path], cancel)).await??);
-        job.phase(Phase::Ui, "准备播放界面…", 0, 6, "字体与播放按钮");
-        let mut profile = serde_json::to_value(
-            ui::prepare_core(client, self.store.clone(), common.clone()).await?,
-        )?;
-        job.phase(Phase::Ui, "准备设置与弹窗…", 1, 6, "设置控件");
-        profile["widgets"] =
-            ui::widgets::prepare(source, client, self.store.clone(), common.clone())
-                .await?
-                .into();
-        profile["applicationWidgets"] = ui::application::prepare(index, source, self.store.clone())
-            .await?
-            .into();
-        job.phase(Phase::Ui, "准备光标与点击反馈…", 2, 6, "PRTS 光标");
-        profile["cursor"] = ui::cursor::prepare(index, source, self.store.clone())
-            .await?
-            .into();
-        job.phase(Phase::Ui, "准备交互音效…", 3, 6, "按钮音效");
-        profile["interactionAudio"] =
-            ui::audio::prepare(index, source, client, self.store.clone(), common.clone())
-                .await?
-                .into();
-        job.phase(Phase::Ui, "准备公共画面效果…", 4, 6, "滤镜与遮罩");
-        let filters = serde_json::to_value(
-            materials::filters(source, common.clone(), self.store.clone()).await?,
-        )?;
-        let input = common.clone();
-        let store = self.store.clone();
-        let resource_version = index.source.version.clone();
-        let blocker =
-            crate::runtime::blocking(move || materials::blocker(&input, &store, &resource_version))
-                .await??;
-        let blocker = serde_json::to_value(blocker)?;
-        drop(common);
-        job.phase(Phase::Ui, "读取主页音乐…", 5, 6, "主页音乐目录");
-        let (display, audio) = tokio::try_join!(
-            Self::table(index, source, "display_meta_table"),
-            Self::table(index, source, "audio_data")
-        )?;
-        let music = crate::runtime::blocking(move || music::parse(&display, &audio)).await??;
-        job.phase(Phase::BaseDownload, "整理剧情目录…", 0, 0, "章节与干员资料");
-        let metadata = Metadata::load(&self.data, index, source).await?;
-        let catalog = catalog::build(index, &metadata)?;
-        let mut artwork: BTreeMap<String, Vec<(String, Art)>> = BTreeMap::new();
-        for group in &catalog.groups {
-            if let Some(binding) = artwork::binding(index, group)? {
-                artwork
-                    .entry(binding.bundle().into())
-                    .or_default()
-                    .push((group.id.clone(), binding));
-            }
-        }
-        bundles.extend(artwork.keys().cloned());
-        let common_pattern = regex::Regex::new(r"^avg/imgs/asp_cgcommon_\d+\.ab$")?;
-        bundles.extend(
-            index
-                .source
-                .entries
-                .keys()
-                .filter(|name| common_pattern.is_match(name))
-                .cloned(),
-        );
-        let deps = planning::dependencies(index, &bundles);
-        bundles.extend(deps);
-        job.phase(
-            Phase::BaseDownload,
-            "缓存目录封面与公共贴图…",
-            0,
-            bundles.len(),
-            "目录与公共资源",
-        );
-        job.plan(bundles.iter().map(|name| {
-            (
-                source.transfer_key(name),
-                name.clone(),
-                source.manifest.entries[name].total_size,
-            )
-        }));
-        source
-            .prefetch(&bundles.iter().cloned().collect::<Vec<_>>(), 4)
-            .await?;
-        let total = artwork.values().map(Vec::len).sum();
-        let mut done = 0;
-        let mut covers = BTreeMap::new();
-        let exporter = Exporter {
-            source: source.clone(),
-            index: index.clone(),
-            client: client.clone(),
-            store: self.store.clone(),
-        };
-        for (bundle, groups) in artwork {
-            job.phase(Phase::Catalog, "准备目录封面…", done, total, &bundle);
-            let env = exporter.open(&bundle).await?;
-            let store = self.store.clone();
-            let cancel = job.cancel.clone();
-            let count = groups.len();
-            let rendered = crate::runtime::blocking(move || {
-                let mut result = BTreeMap::new();
-                for (id, binding) in groups {
-                    crate::error::checkpoint(&cancel)?;
-                    result.insert(id, artwork::export(&env, &store, &binding)?);
-                }
-                Ok::<_, anyhow::Error>(result)
-            })
-            .await??;
-            covers.extend(rendered);
-            done += count;
-        }
-        job.phase(Phase::BaseVerify, "检查基础资源…", 1, 1, "界面与目录");
-        Ok(Base {
-            catalog,
-            metadata,
-            music,
-            profile,
-            filters,
-            blocker,
-            covers,
-            bundles,
-            files: BTreeSet::new(),
+            native_catalog: tokio::sync::OnceCell::new(),
+            download_bindings: OnceLock::new(),
         })
     }
 
@@ -692,7 +524,7 @@ impl Engine {
             .unwrap_or(id);
         let summary = stories.text(summary_id, true).await?;
         let signature = artifacts::fingerprint(&(
-            crate::DECODER_REVISION,
+            crate::RESOURCE_REVISION,
             &version.index.source.version,
             &version.client.identity,
             id,
@@ -735,11 +567,17 @@ impl Engine {
         job.phase(Phase::Resources, "读取剧情与依赖…", 0, 0, "");
         let wanted = plan.wanted.keys().cloned().collect::<BTreeSet<_>>();
         let dependencies = planning::dependencies(&version.index, &wanted);
-        let names = wanted
+        let mut originals_needed = wanted
             .iter()
             .chain(&dependencies)
             .cloned()
-            .collect::<Vec<_>>();
+            .collect::<BTreeSet<_>>();
+        originals_needed.insert(version.index.stories[id].bundle.clone());
+        if let Some(route) = version.index.summaries.get(summary_id) {
+            originals_needed.insert(route.bundle.clone());
+        }
+        originals_needed.extend(planning::dependencies(&version.index, &originals_needed));
+        let names = originals_needed.into_iter().collect::<Vec<_>>();
         let historical = plan
             .historical
             .iter()
@@ -781,9 +619,9 @@ impl Engine {
                     }),
             );
         job.plan(transfers);
-        source.prefetch(&names, 4).await?;
+        let mut originals = source.prefetch(&names, 4).await?;
         for (source, movie) in historical.iter().zip(&plan.historical) {
-            source.bundle(&movie.bundle).await?;
+            originals.push(source.bundle(&movie.bundle).await?);
         }
         let exporter = Exporter {
             source,
@@ -808,6 +646,7 @@ impl Engine {
             } else {
                 assets.extend(exporter.bundle(bundle, keys, &plan.tile_sprites).await?);
             }
+            job.phase(Phase::Convert, "准备画面与声音…", done + 1, total, bundle);
         }
         for (number, movie) in plan.historical.iter().enumerate() {
             job.phase(
@@ -826,6 +665,13 @@ impl Engine {
                 video.source = Some(movie.provenance.clone());
             }
             assets.insert(movie.key.clone(), asset);
+            job.phase(
+                Phase::Convert,
+                "准备剧情影片…",
+                plan.wanted.len() + number + 1,
+                total,
+                &movie.bundle,
+            );
         }
         let missing = plan
             .wanted
@@ -881,6 +727,19 @@ impl Engine {
         .await??;
         pack["mediaReceipts"] = json!(receipts);
         write_json(&pack_path, &pack)?;
+        let mut owned = names.into_iter().collect::<BTreeSet<_>>();
+        owned.insert(version.index.stories[id].bundle.clone());
+        if let Some(route) = version.index.summaries.get(summary_id) {
+            owned.insert(route.bundle.clone());
+        }
+        for name in &owned {
+            let path = version.source.cached_path(name)?;
+            if path.is_file() {
+                originals.push(path);
+            }
+        }
+        originals.extend(exporter.client.accessed_files());
+        self.record_download(&version, id, owned, originals)?;
         Ok(pack)
     }
 
@@ -936,10 +795,10 @@ impl Engine {
         let names = own.into_iter().chain(deps).collect::<Vec<_>>();
         let inputs = names
             .iter()
-            .map(|name| &version.source.manifest.entries[name])
+            .map(|name| version.source.manifest.entries[name].content_identity())
             .collect::<Vec<_>>();
         let signature = artifacts::fingerprint(&(
-            crate::DECODER_REVISION,
+            crate::RESOURCE_REVISION,
             version.index.source.platform,
             &version.client.identity.manifest_sha256,
             track,
@@ -957,7 +816,7 @@ impl Engine {
         {
             let mut files = Vec::new();
             artifacts::media_files(&result, &mut files);
-            self.music_files.lock().unwrap().extend(files);
+            self.shared_files.lock().unwrap().extend(files);
             return Ok(result);
         }
         let source = version.source.with_progress(job.clone());
@@ -1003,7 +862,7 @@ impl Engine {
         let result = json!({"id":id,"name":track.name,"version":version.index.source.version,"intro":keys["intro"],"loop":keys["loop"],"volume":track.volume,"assets":assets});
         let mut files = Vec::new();
         artifacts::media_files(&result, &mut files);
-        self.music_files
+        self.shared_files
             .lock()
             .unwrap()
             .extend(files.iter().cloned());
@@ -1018,100 +877,6 @@ impl Engine {
         Ok(result)
     }
 
-    pub async fn storage(&self, scan: bool) -> Result<Value> {
-        let mut value = self.status().await?;
-        let mut original = None;
-        let mut files = None;
-        let mut startup = None;
-        let mut temporary = None;
-        if scan {
-            let data = self.data.clone();
-            let runtime = self.runtime.clone();
-            let sizes = crate::runtime::blocking(move || {
-                let raw = size_of(&data.join("cache"))?;
-                let client = size_of(&data.join("client"))?;
-                let shared = size_of(&data.join("derived-cache"))?;
-                let temporary = size_of(&runtime)?;
-                Ok::<_, anyhow::Error>((raw.0 + client.0, raw.1 + client.1, shared.0, temporary.0))
-            })
-            .await??;
-            original = Some(sizes.0);
-            files = Some(sizes.1);
-            startup = Some(sizes.2);
-            temporary = Some(sizes.3);
-        }
-        value.as_object_mut().unwrap().extend(
-            json!({
-                "dataPath":self.data,
-                "runtimePath":self.runtime,
-                "originalBytes":original,
-                "originalFiles":files,
-                "startupBytes":startup,
-                "temporaryBytes":temporary,
-                "scanned":scan,
-                "policy":"originals-and-startup-cache"
-            })
-            .as_object()
-            .unwrap()
-            .clone(),
-        );
-        Ok(value)
-    }
-
-    pub async fn clear_cache(&self) -> Result<()> {
-        ensure!(
-            !self.jobs.busy() && !self.playing.load(Ordering::Acquire),
-            "请先结束播放和资源任务，再清理缓存。"
-        );
-        let artifacts = self.artifacts.clone();
-        crate::runtime::blocking(move || artifacts.clear()).await??;
-        let mut keep = self
-            .current()
-            .await
-            .ok()
-            .map(|v| {
-                v.base
-                    .files
-                    .iter()
-                    .filter_map(|name| {
-                        Path::new(&name)
-                            .file_name()
-                            .map(|s| s.to_string_lossy().into_owned())
-                    })
-                    .collect::<BTreeSet<_>>()
-            })
-            .unwrap_or_default();
-        keep.extend(self.music_files.lock().unwrap().iter().filter_map(|name| {
-            Path::new(name)
-                .file_name()
-                .map(|s| s.to_string_lossy().into_owned())
-        }));
-        let root = self.runtime.canonicalize()?;
-        ensure!(
-            root.join(".arkreader-session").is_file() && !self.data.starts_with(&root),
-            "Refusing to clear an unowned render cache"
-        );
-        for entry in fs::read_dir(&self.store.directory)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.starts_with("native-") && !keep.contains(&name) {
-                    fs::remove_file(safe_path(&root.join("media"), &name)?)?;
-                }
-            }
-        }
-        for name in ["packs", "exported"] {
-            let target = safe_path(&root, name)?;
-            if target.is_dir() {
-                ensure!(
-                    target.canonicalize()?.starts_with(&root),
-                    "Render cache escaped session"
-                );
-                fs::remove_dir_all(target)?;
-            }
-        }
-        Ok(())
-    }
     pub async fn shutdown(&self) {
         self.cancel.cancel();
         self.jobs.cancel_all();
@@ -1128,42 +893,6 @@ impl Engine {
     }
 }
 
-fn size_of(path: &Path) -> Result<(u64, u64)> {
-    if !path.exists() {
-        return Ok((0, 0));
-    }
-    let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() {
-        return Ok((0, 0));
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if metadata.file_attributes() & 0x400 != 0 {
-            return Ok((0, 0));
-        }
-    }
-    if metadata.is_file() {
-        return Ok((metadata.len(), 1));
-    }
-    let mut size = 0;
-    let mut count = 0;
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        match size_of(&entry.path()) {
-            Ok((bytes, files)) => {
-                size += bytes;
-                count += files;
-            }
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok((size, count))
-}
 impl Drop for Engine {
     fn drop(&mut self) {
         self.cancel.cancel();

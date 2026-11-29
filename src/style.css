@@ -152,10 +152,6 @@ h2 {
   margin-top: 30px;
   color: #647985;
 }
-#loading {
-  color: #d6b77c;
-  margin-top: 25px;
-}
 .chapterbar {
   display: flex;
   justify-content: space-between;
@@ -436,38 +432,6 @@ dialog::backdrop {
 .story-select select {
   max-width: 100%;
 }
-
-.playback-options {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.playback-options li {
-  position: relative;
-  padding-inline-start: 1.25em;
-  line-height: 1.9;
-  white-space: pre-wrap;
-}
-.playback-options li[aria-current='true'] {
-  color: #00a0e9;
-}
-.playback-options img {
-  position: absolute;
-  left: 0;
-  top: 0.5em;
-  width: 0.875em;
-  height: 0.875em;
-}
-.playback-options .fallback-marker::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0.5em;
-  width: 0.875em;
-  height: 0.875em;
-  background: currentColor;
-  clip-path: polygon(0 0, 100% 50%, 0 100%);
-}
 .choices button:nth-child(n + 2) {
   height: 5.4609375cqw;
 }
@@ -662,16 +626,6 @@ article.reader-end .reader-end {
   left: 50%;
   width: 3.046875cqw;
   height: 1.25cqw;
-}
-.reader-line-left {
-  left: calc(50% - 15.625cqw);
-  width: 25.78125cqw;
-  height: 0.15625cqw;
-}
-.reader-line-right {
-  left: calc(50% + 15.625cqw);
-  width: 25.78125cqw;
-  height: 0.15625cqw;
 }
 .reader-movie-layer {
   position: absolute;

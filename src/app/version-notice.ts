@@ -29,7 +29,10 @@ export class VersionNotice {
     this.banner.setAttribute('role', 'status');
     const detail = document.createElement('button');
     detail.textContent = '查看版本';
-    detail.onclick = show;
+    detail.onclick = () => {
+      show();
+      document.getElementById('resource-version-card')?.scrollIntoView({ block: 'start' });
+    };
     const close = document.createElement('button');
     close.textContent = '知道了';
     close.onclick = () => {
@@ -40,7 +43,7 @@ export class VersionNotice {
     document.querySelector('.library-tabs')!.after(this.banner);
     const card = el('article', '', 'desktop-card');
     card.id = 'resource-version-card';
-    resources.querySelector('.desktop-storage-grid')!.after(card);
+    resources.append(card);
   }
   update(update: ResourceUpdate | undefined) {
     if (!update) return;

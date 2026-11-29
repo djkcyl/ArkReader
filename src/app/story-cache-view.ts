@@ -1,8 +1,9 @@
 import type { CatalogData, CatalogStory } from '../player/catalog-view';
-import { resourceRequest, type OperationStatus } from './resource-api';
+import { resourceRequest, prepareRemoteOperation, type OperationStatus } from './resource-api';
 import { renderTransfers, transferSpeed } from './transfer-labels';
 import { libraryHeading } from './library-heading';
 import { confirmAction } from './action-confirm';
+import { syncApplicationControl } from './native-controls';
 import './story-cache.css';
 
 interface CacheItem {
@@ -22,6 +23,14 @@ interface CacheStatus {
   cached: string[];
   stale: string[];
   job: CacheJob | null;
+  entries: {
+    id: string;
+    label: string;
+    state: 'ready' | 'stale';
+    bytes: number;
+    removableBytes: number;
+  }[];
+  busy?: boolean;
 }
 const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') => {
   const el = document.createElement(tag);
@@ -35,10 +44,12 @@ const bytes = (n = 0) =>
 export class StoryCacheView {
   private catalog: CatalogData = { stories: [] };
   private selected = new Set<string>();
+  private removal = new Set<string>();
+  private mode: 'downloaded' | 'select' | 'queue' = 'downloaded';
   private cached = new Set<string>();
   private known = new Set<string>();
   private current = '';
-  private data: CacheStatus = { cached: [], stale: [], job: null };
+  private data: CacheStatus = { cached: [], stale: [], job: null, entries: [] };
   private busy = false;
   private refreshing?: Promise<void>;
   private scopeInitialized = false;
@@ -51,7 +62,7 @@ export class StoryCacheView {
   ) {
     this.single.id = 'cache-story';
     this.single.type = 'button';
-    this.single.textContent = '缓存本段';
+    this.single.textContent = '下载本段';
     this.single.disabled = true;
     document.getElementById('favorite-story')!.after(this.single);
     this.single.onclick = () => {
@@ -59,9 +70,10 @@ export class StoryCacheView {
     };
     this.root.id = 'story-cache-view';
     this.root.className = 'story-cache-panel';
-    this.root.innerHTML = /* HTML */ `<nav class="cache-tabs" aria-label="缓存管理">
-        <button id="cache-select-tab" aria-pressed="true">选择剧情</button
-        ><button id="cache-queue-tab" aria-pressed="false">任务与结果</button>
+    this.root.innerHTML = /* HTML */ `<nav class="cache-tabs" aria-label="下载管理">
+        <button id="cache-downloaded-tab" aria-pressed="false">已下载</button>
+        <button id="cache-select-tab" aria-pressed="true">下载剧情</button
+        ><button id="cache-queue-tab" aria-pressed="false">下载任务</button>
       </nav>
       <section id="cache-select-panel">
         <div class="cache-filters">
@@ -71,7 +83,7 @@ export class StoryCacheView {
             id="cache-search"
             type="search"
             placeholder="搜索章节或剧情"
-            aria-label="搜索待缓存剧情"
+            aria-label="搜索待下载剧情"
           />
         </div>
         <div class="cache-selection-tools">
@@ -82,22 +94,24 @@ export class StoryCacheView {
           id="cache-story-list"
           class="cache-story-list"
           tabindex="0"
-          aria-label="待缓存剧情列表"
+          aria-label="待下载剧情列表"
         ></div>
       </section>
       <section id="cache-queue-panel" hidden>
         <div id="cache-task-detail"></div>
         <div id="cache-task-transfers"></div>
-        <div id="cache-task-items" tabindex="0" aria-label="缓存任务结果"></div>
+        <div id="cache-task-items" tabindex="0" aria-label="下载任务结果"></div>
       </section>
       <p id="cache-error" role="alert" hidden></p>
       <footer>
         <span id="cache-selection-count">已选 0 段</span
-        ><button id="cache-cancel" hidden>取消缓存</button
+        ><button id="cache-cancel" hidden>取消下载</button
         ><button id="cache-resume" hidden>继续未完成</button
-        ><button id="cache-start">缓存所选剧情</button>
+        ><button id="cache-start">下载所选剧情</button>
+        <button id="cache-check-selected" hidden>检查所选</button>
+        <button id="cache-remove-selected" hidden>删除所选下载</button>
       </footer>`;
-    const heading = libraryHeading('DOWNLOADS / LOCAL CACHE', '剧情缓存');
+    const heading = libraryHeading('DOWNLOADS / LOCAL LIBRARY', '下载管理');
     heading.root.classList.add('cache-page-heading');
     const count = document.createElement('span');
     count.id = 'cache-overview-count';
@@ -108,8 +122,11 @@ export class StoryCacheView {
     this.el('cache-cancel').onclick = () => void this.cancel();
     this.el('cache-resume').onclick = () => void this.resume();
     this.el('cache-select-tab').onclick = () => this.tab(false);
+    this.el('cache-downloaded-tab').onclick = () => this.tab('downloaded');
     this.el('cache-queue-tab').onclick = () => this.tab(true);
     this.el('cache-start').onclick = () => void this.start([...this.selected]);
+    this.el('cache-check-selected').onclick = () => void this.start([...this.removal]);
+    this.el('cache-remove-selected').onclick = () => void this.remove([...this.removal]);
     this.el<HTMLSelectElement>('cache-category').onchange = () => {
       this.groups();
       this.renderChoices();
@@ -117,11 +134,11 @@ export class StoryCacheView {
     this.el<HTMLSelectElement>('cache-group').onchange = () => this.renderChoices();
     this.el<HTMLInputElement>('cache-search').oninput = () => this.renderChoices();
     this.el('cache-select-all').onclick = () => {
-      for (const row of this.filtered()) this.selected.add(row.id);
+      for (const row of this.filtered()) this.selection.add(row.id);
       this.renderChoices();
     };
     this.el('cache-clear-selection').onclick = () => {
-      this.selected.clear();
+      this.selection.clear();
       this.renderChoices();
     };
     document.addEventListener('catalog-selection', (event) => {
@@ -129,6 +146,11 @@ export class StoryCacheView {
       this.controls();
     });
     document.addEventListener('arkreader-resource-idle', () => void this.refresh());
+    document.addEventListener('arkreader-downloads-changed', () => void this.refresh());
+    document.addEventListener('arkreader-manage-downloads', () => {
+      this.tab('downloaded');
+      this.open();
+    });
     document.addEventListener('library-tab-changed', (event) => {
       if ((event as CustomEvent).detail.tab === 'cache') this.activate();
     });
@@ -136,14 +158,25 @@ export class StoryCacheView {
       if (!document.hidden) void this.refresh();
     });
     window.addEventListener('pagehide', () => clearTimeout(this.timer));
-    let queue = false;
+    let mode: 'downloaded' | 'select' | 'queue' = 'downloaded';
     try {
-      queue = localStorage.getItem('arkreader.cacheView') === 'queue';
+      const saved = localStorage.getItem('arkreader.downloadView');
+      if (saved === 'queue' || saved === 'select') mode = saved;
     } catch {}
-    this.tab(queue);
+    this.tab(mode);
+  }
+  private get selection() {
+    return this.mode === 'downloaded' ? this.removal : this.selected;
   }
   private el<T extends HTMLElement = HTMLElement>(id: string) {
     return document.getElementById(id) as T;
+  }
+  private setFilter(id: 'cache-category' | 'cache-group', value: string): void {
+    const input = this.el<HTMLSelectElement>(id);
+    input.value = value;
+    if (input.selectedIndex < 0) input.selectedIndex = 0;
+    // Assigning select.value emits no change event for the visible control.
+    syncApplicationControl(input);
   }
   setCatalog(catalog: CatalogData) {
     const groups = new Map(
@@ -169,16 +202,9 @@ export class StoryCacheView {
       new Option('全部分类', ''),
       ...(catalog.categories ?? []).map((c) => new Option(c.name, c.id)),
     );
-    category.value = selected;
+    this.setFilter('cache-category', selected);
     this.groups();
     this.renderChoices();
-    const resources = document.getElementById('desktop-resources');
-    if (resources && !document.getElementById('resource-story-cache')) {
-      const button = node('button', '管理剧情缓存');
-      button.id = 'resource-story-cache';
-      button.onclick = () => this.open();
-      resources.querySelector('.desktop-heading-actions')!.append(button);
-    }
     if (this.visible) this.activate();
     else void this.refresh();
   }
@@ -192,14 +218,22 @@ export class StoryCacheView {
         .filter((g) => !category || g.category === category)
         .map((g) => new Option(g.name, g.id)),
     );
-    group.value = selected;
-    if (group.selectedIndex < 0) group.selectedIndex = 0;
+    this.setFilter('cache-group', selected);
   }
   private filtered(): CatalogStory[] {
     const category = this.el<HTMLSelectElement>('cache-category').value,
       group = this.el<HTMLSelectElement>('cache-group').value,
       query = this.el<HTMLInputElement>('cache-search').value.trim().toLocaleLowerCase();
-    return this.catalog.stories.filter(
+    const rows: CatalogStory[] =
+      this.mode === 'downloaded'
+        ? [
+            ...this.catalog.stories.filter((s) => this.data.entries.some((e) => e.id === s.id)),
+            ...this.data.entries
+              .filter((e) => !this.known.has(e.id))
+              .map((e) => ({ id: e.id, label: e.label, groupName: '旧目录下载' })),
+          ]
+        : this.catalog.stories;
+    return rows.filter(
       (row) =>
         (!category || row.category === category) &&
         (!group || row.groupId === group) &&
@@ -216,25 +250,48 @@ export class StoryCacheView {
       scroll = list.scrollTop;
     list.replaceChildren();
     for (const story of rows) {
-      const label = node('label', '', 'cache-choice'),
+      const label = node('article', '', 'cache-choice'),
         check = node('input');
+      const select = node('label', '', 'cache-choice-select');
       check.type = 'checkbox';
-      check.checked = this.selected.has(story.id);
+      check.checked = this.selection.has(story.id);
       check.dataset.cacheStory = story.id;
       check.setAttribute('aria-label', story.label);
       const text = node('span', story.label),
-        badge = node('small', this.cached.has(story.id) ? '已缓存' : '按需加载');
+        badge = node('small', this.cached.has(story.id) ? '已下载' : '按需下载');
       badge.dataset.cacheBadge = story.id;
       text.title = story.label;
       check.onchange = () => {
-        if (check.checked) this.selected.add(story.id);
-        else this.selected.delete(story.id);
+        if (check.checked) this.selection.add(story.id);
+        else this.selection.delete(story.id);
         this.controls();
       };
-      label.append(check, text, badge);
+      select.append(check, text);
+      label.append(select, badge);
+      if (this.mode === 'downloaded') {
+        const entry = this.data.entries.find((e) => e.id === story.id)!;
+        badge.textContent = `${entry.state === 'ready' ? '已下载' : '待检查'} · ${entry.removableBytes ? `${bytes(entry.removableBytes)} 可清理` : entry.bytes ? '共用资源' : '无本地文件'}`;
+        badge.title = `涉及资源 ${bytes(entry.bytes)}；共用文件会继续保留。`;
+        const remove = node('button', '删除');
+        remove.type = 'button';
+        remove.dataset.removeDownload = story.id;
+        remove.setAttribute('aria-label', `删除下载：${story.label}`);
+        remove.disabled = this.busy || !!this.data.busy;
+        remove.onclick = () => void this.remove([story.id]);
+        label.append(remove);
+      }
       list.append(label);
     }
-    if (!rows.length) list.append(node('p', '没有匹配的剧情', 'cache-empty'));
+    if (!rows.length)
+      list.append(
+        node(
+          'p',
+          this.mode === 'downloaded'
+            ? '没有匹配的下载。可在“下载剧情”中添加，播放过并已准备完整的剧情也会显示在这里。'
+            : '没有匹配的剧情',
+          'cache-empty',
+        ),
+      );
     list.scrollTop = scroll;
     this.el('cache-filter-count').textContent = `当前筛选 ${rows.length} 段`;
     this.controls();
@@ -242,19 +299,25 @@ export class StoryCacheView {
   private controls() {
     const running = !!this.data.job?.running;
     const badge = this.el('library-tab-cache').querySelector<HTMLElement>('.library-tab-count')!;
-    badge.textContent = running ? '进行中' : String(this.cached.size);
+    badge.textContent = running ? '进行中' : String(this.data.entries.length);
     badge.classList.toggle('is-working', running);
     this.el('library-tab-cache').title = running
-      ? `已缓存 ${this.data.job!.completed} / ${this.data.job!.total} 段`
-      : '管理剧情缓存';
-    this.el('cache-overview-count').textContent = `已缓存 ${this.cached.size} 段剧情`;
-    this.single.disabled = this.busy || running || !this.current;
-    this.single.textContent = this.cached.has(this.current) ? '已缓存 · 检查' : '缓存本段';
+      ? `已下载 ${this.data.job!.completed} / ${this.data.job!.total} 段`
+      : '管理剧情下载';
+    this.el('cache-overview-count').textContent =
+      `已下载 ${this.data.entries.length} 段${this.data.stale.length ? ` · ${this.data.stale.length} 段待检查` : ''}`;
+    this.single.disabled = this.busy || !!this.data.busy || running || !this.current;
+    this.single.textContent = this.cached.has(this.current) ? '已下载 · 检查' : '下载本段';
     this.el<HTMLButtonElement>('cache-start').disabled =
-      this.busy || running || !this.selected.size;
+      this.busy || !!this.data.busy || running || !this.selected.size;
+    for (const id of ['cache-check-selected', 'cache-remove-selected'])
+      this.el<HTMLButtonElement>(id).disabled =
+        this.busy || !!this.data.busy || running || !this.removal.size;
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-remove-download]'))
+      button.disabled = this.busy || !!this.data.busy || running;
     this.el('cache-selection-count').textContent = this.el('cache-queue-panel').hidden
-      ? `已选 ${this.selected.size} 段`
-      : `${this.data.job ? `任务共 ${this.data.job.total} 段 · ` : ''}切换页签后仍会继续缓存`;
+      ? `已选 ${this.selection.size} 段`
+      : `${this.data.job ? `任务共 ${this.data.job.total} 段 · ` : ''}切换页签后仍会继续下载`;
     const retry =
       !!this.data.job &&
       !running &&
@@ -262,32 +325,50 @@ export class StoryCacheView {
         (row) => this.known.has(row.id) && (row.state !== 'completed' || !this.cached.has(row.id)),
       );
     this.el('cache-resume').hidden = !retry;
-    this.el<HTMLButtonElement>('cache-resume').disabled = this.busy;
+    this.el<HTMLButtonElement>('cache-resume').disabled = this.busy || !!this.data.busy;
     this.el('cache-cancel').hidden = !running;
     this.el<HTMLButtonElement>('cache-cancel').disabled =
       this.busy || this.data.job?.state === 'cancelling';
   }
-  private tab(queue: boolean) {
+  private tab(mode: 'downloaded' | 'select' | 'queue' | boolean) {
+    const previous = this.mode;
+    this.mode = typeof mode === 'boolean' ? (mode ? 'queue' : 'select') : mode;
+    const queue = this.mode === 'queue';
+    if (this.mode === 'downloaded' && previous !== 'downloaded') {
+      this.setFilter('cache-category', '');
+      this.groups();
+      this.setFilter('cache-group', '');
+      this.el<HTMLInputElement>('cache-search').value = '';
+    }
     this.el('cache-select-panel').hidden = queue;
     this.el('cache-queue-panel').hidden = !queue;
-    this.el('cache-select-tab').setAttribute('aria-pressed', String(!queue));
+    this.el('cache-select-tab').setAttribute('aria-pressed', String(this.mode === 'select'));
+    this.el('cache-downloaded-tab').setAttribute(
+      'aria-pressed',
+      String(this.mode === 'downloaded'),
+    );
     this.el('cache-queue-tab').setAttribute('aria-pressed', String(queue));
-    this.el('cache-start').hidden = queue;
+    this.el('cache-start').hidden = this.mode !== 'select';
+    this.el('cache-check-selected').hidden = this.el('cache-remove-selected').hidden =
+      this.mode !== 'downloaded';
     this.controls();
     if (queue) this.renderTask();
+    else this.renderChoices();
     try {
-      localStorage.setItem('arkreader.cacheView', queue ? 'queue' : 'select');
+      localStorage.setItem('arkreader.downloadView', this.mode);
     } catch {}
+    if (this.mode === 'select' && this.catalog.stories.length && !this.scopeInitialized)
+      this.activate();
   }
   private get visible() {
     return !this.el('library-cache').hidden && !this.el('intro').hidden;
   }
   private activate() {
-    if (!this.scopeInitialized && this.catalog.stories.length) {
+    if (this.mode === 'select' && !this.scopeInitialized && this.catalog.stories.length) {
       const current = this.scope();
-      this.el<HTMLSelectElement>('cache-category').value = current.category;
+      this.setFilter('cache-category', current.category);
       this.groups();
-      this.el<HTMLSelectElement>('cache-group').value = current.group;
+      this.setFilter('cache-group', current.group);
       this.renderChoices();
       this.scopeInitialized = true;
     }
@@ -315,9 +396,9 @@ export class StoryCacheView {
           : `已选择 ${ids.length} 段剧情。`;
       if (
         !(await confirmAction(
-          '缓存所选剧情？',
-          `${label}\n将下载所需资源，已缓存的资源会复用。`,
-          '开始缓存',
+          '下载所选剧情？',
+          `${label}\n将下载所需资源，已下载的资源会复用。`,
+          '开始下载',
         ))
       )
         return;
@@ -332,13 +413,58 @@ export class StoryCacheView {
       this.controls();
     }
   }
+  private async remove(ids: string[]) {
+    if (!ids.length || this.busy || this.data.busy) return;
+    this.busy = true;
+    this.controls();
+    this.el('cache-error').hidden = true;
+    try {
+      const title =
+        ids.length === 1
+          ? (this.data.entries.find((e) => e.id === ids[0])?.label ?? ids[0])
+          : `已选 ${ids.length} 段剧情`;
+      if (
+        !(await confirmAction(
+          '删除剧情下载？',
+          `${title}\n将移除这些剧情的下载记录，并删除可单独释放的资源。\n其他已下载剧情与常用界面共用的文件会保留，收藏和阅读记录不变。`,
+          '删除下载',
+        ))
+      )
+        return;
+      const result = await prepareRemoteOperation<{
+        removedBytes: number;
+        retainedSharedBytes: number;
+      }>(
+        '/api/storage/cleanup',
+        { scope: 'stories', stories: ids },
+        new AbortController().signal,
+        (state) => {
+          this.el('cache-selection-count').textContent = state.message;
+        },
+      );
+      ids.forEach((id) => this.removal.delete(id));
+      await this.refresh();
+      this.renderChoices();
+      this.el('cache-filter-count').textContent =
+        `已移除 ${ids.length} 段下载 · 删除资源 ${bytes(result.removedBytes)}${result.retainedSharedBytes || !result.removedBytes ? ' · 共用文件已保留' : ''}`;
+      document.dispatchEvent(new Event('arkreader-cache-finished'));
+    } catch (error) {
+      this.error(error);
+      await this.refresh();
+      this.renderChoices();
+      document.dispatchEvent(new Event('arkreader-cache-finished'));
+    } finally {
+      this.busy = false;
+      this.controls();
+    }
+  }
   private async cancel() {
     const job = this.data.job;
     if (!job?.running || this.busy) return;
     this.busy = true;
     this.controls();
     try {
-      if (!(await confirmAction('取消缓存任务？', '已下载的资源会保留，可稍后继续。', '取消缓存')))
+      if (!(await confirmAction('取消下载任务？', '已下载的资源会保留，可稍后继续。', '取消下载')))
         return;
       if (!this.data.job?.running || this.data.job.id !== job.id) return;
       await resourceRequest(`/api/operations/${job.id}/cancel`, {});
@@ -369,6 +495,7 @@ export class StoryCacheView {
     clearTimeout(this.timer);
     try {
       const wasRunning = this.data.job?.running;
+      const previousEntries = JSON.stringify(this.data.entries);
       this.data = await resourceRequest<CacheStatus>('/api/story-cache');
       const next = new Set(this.data.cached);
       if (wasRunning && !this.data.job?.running)
@@ -376,9 +503,14 @@ export class StoryCacheView {
       if (next.size !== this.cached.size || [...next].some((id) => !this.cached.has(id))) {
         this.cached = next;
         this.changed(next);
-        for (const badge of this.root.querySelectorAll<HTMLElement>('[data-cache-badge]'))
-          badge.textContent = next.has(badge.dataset.cacheBadge!) ? '已缓存' : '按需加载';
+        if (this.mode === 'select')
+          for (const badge of this.root.querySelectorAll<HTMLElement>('[data-cache-badge]'))
+            badge.textContent = next.has(badge.dataset.cacheBadge!) ? '已下载' : '按需下载';
       }
+      const available = new Set(this.data.entries.map((e) => e.id));
+      this.removal = new Set([...this.removal].filter((id) => available.has(id)));
+      if (this.mode === 'downloaded' && JSON.stringify(this.data.entries) !== previousEntries)
+        this.renderChoices();
       this.renderTask();
       this.controls();
     } catch (error) {
@@ -386,7 +518,8 @@ export class StoryCacheView {
     } finally {
       this.refreshing = undefined;
       settled();
-      if (this.data.job?.running) this.timer = setTimeout(() => void this.refresh(), 500);
+      if (this.data.job?.running || this.data.busy)
+        this.timer = setTimeout(() => void this.refresh(), 500);
     }
   }
   private renderTask() {
@@ -394,24 +527,24 @@ export class StoryCacheView {
     if (!job) {
       this.el('cache-task-detail').textContent = this.busy
         ? '正在提交缓存任务…'
-        : '尚无缓存任务。选择需要的剧情后开始缓存。';
+        : '尚无缓存任务。选择需要的剧情后开始下载。';
       return;
     }
     const cancelled = ['paused', 'cancelled'].includes(job.state),
       title = job.running
         ? job.state === 'cancelling'
-          ? '正在取消缓存'
+          ? '正在取消下载'
           : '正在缓存剧情'
         : job.state === 'outdated'
           ? '缓存待校验'
           : cancelled
             ? '缓存已暂停'
             : job.failed
-              ? '部分剧情未缓存'
+              ? '部分剧情未下载'
               : job.state === 'failed'
-                ? '缓存未完成'
-                : '剧情缓存完成';
-    const detail = `已缓存 ${job.completed} / ${job.total} 段${job.failed ? ` · 失败 ${job.failed} 段` : ''}`;
+                ? '下载未完成'
+                : '剧情下载完成';
+    const detail = `已下载 ${job.completed} / ${job.total} 段${job.failed ? ` · 失败 ${job.failed} 段` : ''}`;
     const transfers = job.transfers,
       rate = transferSpeed(transfers?.bytesPerSecond),
       progress = job.overallProgress ?? (job.state === 'completed' ? 1 : 0);
@@ -430,7 +563,7 @@ export class StoryCacheView {
       root.append(
         node(
           'small',
-          `${rate} · 已下载 ${bytes(transfers.downloadedBytes)} · 资源就绪 ${transfers.readyFiles} / ${transfers.totalFiles} · 已缓存 ${transfers.cachedFiles} · 并发 ${transfers.activeDownloads} / 4`,
+          `${rate} · 已下载 ${bytes(transfers.downloadedBytes)} · 资源就绪 ${transfers.readyFiles} / ${transfers.totalFiles} · 已下载 ${transfers.cachedFiles} · 并发 ${transfers.activeDownloads} / 4`,
         ),
       );
     root.append(node('p', '取消后会保留已下载的资源。', 'cache-note'));
@@ -442,7 +575,7 @@ export class StoryCacheView {
       pending: '待缓存',
       planning: '分析资源',
       downloading: '等待资源就绪',
-      completed: '已缓存',
+      completed: '已下载',
       failed: '失败',
     };
     for (const item of job.items) {

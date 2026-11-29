@@ -50,6 +50,14 @@ pub struct ReviewGroup {
     pub end_time: i64,
     pub start_show_time: i64,
     pub end_show_time: i64,
+    #[serde(default)]
+    pub story_entry_pic_id: Option<String>,
+    #[serde(default)]
+    pub story_pic_id: Option<String>,
+    #[serde(default)]
+    pub story_main_color: Option<String>,
+    #[serde(default)]
+    pub custom_type: i32,
     pub stories: Vec<ReviewStory>,
 }
 
@@ -61,6 +69,8 @@ pub struct ReviewStory {
     pub story_dependence: Option<String>,
     pub story_code: Option<String>,
     pub story_name: Option<String>,
+    #[serde(default)]
+    pub story_pic: Option<String>,
     pub story_info: Option<String>,
     pub story_txt: Option<String>,
     pub avg_tag: Option<String>,
@@ -68,6 +78,7 @@ pub struct ReviewStory {
     pub story_can_show: i32,
     pub story_can_enter: i32,
     pub unlock_type: i32,
+    pub required_stages: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

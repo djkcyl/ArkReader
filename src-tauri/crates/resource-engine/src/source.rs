@@ -1,4 +1,4 @@
-use crate::cache::{resource_path, safe_path};
+use crate::cache::resource_path;
 use crate::net::Client;
 use crate::progress::{Observer, Progress, TransferState};
 use crate::{
@@ -67,6 +67,14 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn content_identity(&self) -> Value {
+        if let Some(md5) = self.full_md5() {
+            serde_json::json!({"name":self.name,"md5":md5.to_ascii_lowercase(),"size":self.ab_size})
+        } else {
+            // Short publisher tags require the same complete metadata as the download receipt.
+            serde_json::json!(self)
+        }
+    }
     pub fn full_md5(&self) -> Option<&str> {
         (self.md5.len() == 32 && self.md5.bytes().all(|b| b.is_ascii_hexdigit()))
             .then_some(self.md5.as_str())
@@ -237,22 +245,6 @@ impl Source {
             https(&manifest.base_url)?;
         }
         let cache = Arc::new(Cache::new(cache)?);
-        let directory = safe_path(&cache.root, BUNDLE_CACHE)?;
-        if !directory.exists() {
-            // Keep the existing downloaded files when removing the platform
-            // directory level. No per-file copies or parallel cache are needed.
-            for name in ["Windows", "Android", "iOS"] {
-                let previous = safe_path(&cache.root, name)?;
-                if previous.is_dir() {
-                    ensure!(
-                        previous.canonicalize()?.parent() == Some(cache.root.as_path()),
-                        "Cache directory escaped its root"
-                    );
-                    std::fs::rename(previous, &directory)?;
-                    break;
-                }
-            }
-        }
         Ok(Self {
             cache,
             manifest: Arc::new(manifest),

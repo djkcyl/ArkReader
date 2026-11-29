@@ -16,7 +16,8 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-const FAMILIES: [(&str, &str); 7] = [
+const FAMILIES: [(&str, &str); 8] = [
+    ("Torappu/UI/FlowLine", "flow"),
     ("Torappu/UI/Disturb(CustomData)", "customDisturb"),
     ("Torappu/UI/BlendMode/ColorDodge", "dodge"),
     (
@@ -172,7 +173,8 @@ impl Builder<'_> {
             );
             return Ok(Some(identity));
         }
-        let family = family.context("Unsupported animated UI shader")?;
+        let family = family
+            .with_context(|| format!("Unsupported animated UI shader: {}", form["m_Name"]))?;
         let expected = if family == "shape" {
             vec![json!("_ADDITIONMAPMOVETYPE_TILE")]
         } else if self.spell && family == "common" && keywords == &vec![json!("UNITY_UI_ALPHACLIP")]
@@ -399,7 +401,7 @@ impl Builder<'_> {
                 allowed.contains(&space)
                     && (if self.extended {
                         [0, 1, 5].contains(&integer(&renderer["m_RenderMode"])?)
-                            && [0, 1, 2].contains(&integer(&renderer["m_RenderAlignment"])?)
+                            && [0, 1, 2, 3].contains(&integer(&renderer["m_RenderAlignment"])?)
                     } else {
                         renderer["m_RenderMode"] == 0
                             && [0, 1].contains(&integer(&renderer["m_RenderAlignment"])?)
@@ -832,6 +834,62 @@ impl Builder<'_> {
         self.visiting.remove(&go);
         Ok(())
     }
+}
+
+/// Reuse the story UI particle consumer for the catalog's authored decoration roots.
+pub fn catalog_particles(
+    env: &Unity,
+    source: &Source,
+    store: &MediaStore,
+    bundle: &str,
+    root: ObjectId,
+) -> Result<Value> {
+    let mut rows = BTreeMap::new();
+    let mut transforms = BTreeMap::new();
+    for object in env.studio.objects().filter(|o| {
+        o.file_index() == root.file
+            && matches!(
+                o.class_id(),
+                1 | 4 | 224 | 114 | 111 | 74 | 225 | 21 | 198 | 199
+            )
+    }) {
+        let id = ObjectId {
+            file: object.file_index(),
+            path: object.path_id(),
+        };
+        let row = env.tree(id)?;
+        if matches!(object.class_id(), 4 | 224) {
+            transforms.insert(
+                env.resolve(id, &row["m_GameObject"])?
+                    .context("Catalog particle transform owner missing")?,
+                id,
+            );
+        }
+        rows.insert(id, row);
+    }
+    let fonts = BTreeMap::new();
+    let mut b = Builder {
+        env,
+        source,
+        store,
+        bundle,
+        root,
+        rows,
+        transforms,
+        textures: BTreeMap::new(),
+        materials: BTreeMap::new(),
+        nodes: Vec::new(),
+        paths: BTreeMap::new(),
+        fonts: BTreeMap::new(),
+        available_fonts: &fonts,
+        spell: false,
+        extended: true,
+        visiting: BTreeSet::new(),
+    };
+    b.visit(root, String::new())?;
+    Ok(
+        json!({"nodes":b.nodes,"animations":[],"entries":[],"materials":b.materials,"textures":b.textures,"bundle":bundle}),
+    )
 }
 
 pub fn export(

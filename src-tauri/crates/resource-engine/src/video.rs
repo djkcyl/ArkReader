@@ -95,7 +95,7 @@ fn trim_adx_end_marker(audio: &mut fs::File) -> Result<()> {
     Ok(())
 }
 
-pub fn demux(path: &Path, video: &Path, audio: &Path, cancel: &CancellationToken) -> Result<()> {
+pub fn demux(path: &Path, video: &Path, audio: &Path, cancel: &CancellationToken) -> Result<bool> {
     let mut input = fs::File::open(path)?;
     let length = input.metadata()?.len();
     let mut video = fs::File::create(video)?;
@@ -107,6 +107,7 @@ pub fn demux(path: &Path, video: &Path, audio: &Path, cancel: &CancellationToken
         .open(audio)?;
     let mut seen_video = false;
     let mut seen_audio = false;
+    let mut expected_audio = false;
     while input.stream_position()? < length {
         crate::error::checkpoint(cancel)?;
         let start = input.stream_position()?;
@@ -115,7 +116,7 @@ pub fn demux(path: &Path, video: &Path, audio: &Path, cancel: &CancellationToken
             let remaining = (length - start) as usize;
             input.read_exact(&mut header[..remaining])?;
             ensure!(
-                seen_video && seen_audio && header[..remaining].iter().all(|&b| b == 0),
+                seen_video && header[..remaining].iter().all(|&b| b == 0),
                 "Incomplete movie chunk header"
             );
             break;
@@ -126,7 +127,7 @@ pub fn demux(path: &Path, video: &Path, audio: &Path, cancel: &CancellationToken
             "Invalid Sofdec header"
         );
         if header.iter().all(|&b| b == 0) {
-            ensure!(seen_video && seen_audio, "Movie padding before its tracks");
+            ensure!(seen_video, "Movie padding before its tracks");
             if !skip_zero_padding(&mut input, cancel)? {
                 break;
             }
@@ -144,6 +145,7 @@ pub fn demux(path: &Path, video: &Path, audio: &Path, cancel: &CancellationToken
             "Invalid movie chunk boundaries"
         );
         let tag = &header[..4];
+        expected_audio |= tag == b"@SFA";
         if header[15] == 0 && (tag == b"@SFV" || tag == b"@SFA") {
             ensure!(
                 header[12] == 0,
@@ -185,11 +187,16 @@ pub fn demux(path: &Path, video: &Path, audio: &Path, cancel: &CancellationToken
         }
         input.seek(SeekFrom::Start(end))?;
     }
-    ensure!(seen_video && seen_audio, "Native movie is missing a track");
-    trim_adx_end_marker(&mut audio)?;
+    ensure!(
+        seen_video && (!expected_audio || seen_audio),
+        "Native movie is missing a track"
+    );
+    if seen_audio {
+        trim_adx_end_marker(&mut audio)?;
+    }
     video.sync_all()?;
     audio.sync_all()?;
-    Ok(())
+    Ok(seen_audio)
 }
 
 impl Decoder {
@@ -266,6 +273,7 @@ impl Decoder {
         #[cfg(target_os = "emscripten")]
         let soundtrack = staging.path().join("soundtrack.wav");
         let cancel = source.cancellation();
+        let mut has_audio = native_mp4;
         if native_mp4 {
             let target = output.clone();
             let token = cancel.clone();
@@ -289,10 +297,19 @@ impl Decoder {
             let video_path = video.clone();
             let audio_path = audio.clone();
             let token = cancel.clone();
-            crate::runtime::blocking(move || demux(&original, &video_path, &audio_path, &token))
-                .await??;
+            has_audio = crate::runtime::blocking(move || {
+                demux(&original, &video_path, &audio_path, &token)
+            })
+            .await??;
             #[cfg(target_os = "emscripten")]
-            crate::web::remux(&video, &audio, &output, &soundtrack, &cancel).await?;
+            crate::web::remux(
+                &video,
+                has_audio.then_some(audio.as_path()),
+                &output,
+                &soundtrack,
+                &cancel,
+            )
+            .await?;
             #[cfg(not(target_os = "emscripten"))]
             {
                 let log = staging.path().join("decoder.log");
@@ -308,11 +325,23 @@ impl Decoder {
                         "file,pipe",
                         "-i",
                     ])
-                    .arg(&video)
-                    .args(["-protocol_whitelist", "file,pipe", "-i"])
-                    .arg(&audio)
-                    .args(["-map", "0:v:0", "-map", "1:a:0"]);
-                command.args(["-c:v", "copy", "-c:a", "flac", "-strict", "experimental"]);
+                    .arg(&video);
+                if has_audio {
+                    command
+                        .args(["-protocol_whitelist", "file,pipe", "-i"])
+                        .arg(&audio)
+                        .args([
+                            "-map",
+                            "0:v:0",
+                            "-map",
+                            "1:a:0",
+                            "-c:a",
+                            "flac",
+                            "-strict",
+                            "experimental",
+                        ]);
+                }
+                command.args(["-c:v", "copy"]);
                 command
                     .args(["-movflags", "+faststart"])
                     .arg(&output)
@@ -358,7 +387,7 @@ impl Decoder {
         crate::error::checkpoint(&cancel)?;
         let movie = publish_track(&output, extension, store, &cancel).await?;
         #[cfg(target_os = "emscripten")]
-        let audio = if separate_audio {
+        let audio = if separate_audio && has_audio {
             Some(publish_track(&soundtrack, "wav", store, &cancel).await?)
         } else {
             None
@@ -371,7 +400,7 @@ impl Decoder {
             size: movie.size,
             codecs: if native_mp4 {
                 "h264,aac"
-            } else if separate_audio {
+            } else if separate_audio || !has_audio {
                 "vp9"
             } else {
                 "vp9,flac"

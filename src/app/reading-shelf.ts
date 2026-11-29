@@ -79,7 +79,7 @@ export class ReadingShelf {
       button.setAttribute('role', 'tab');
       button.setAttribute('aria-controls', `library-${tab}`);
       const label = document.createElement('span');
-      label.textContent = ['剧情目录', '历史记录', '收藏', '缓存'][index];
+      label.textContent = ['剧情目录', '历史记录', '收藏', '下载'][index];
       button.append(label);
       if (tab !== 'catalog') {
         const count = document.createElement('span');

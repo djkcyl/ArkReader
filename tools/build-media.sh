@@ -67,13 +67,18 @@ case "$target" in
     export MACOSX_DEPLOYMENT_TARGET=12.0
     options+=(--arch=aarch64)
     ;;
-  android-arm64-v8a|android-x86_64)
+  android-arm64-v8a|android-armeabi-v7a|android-x86|android-x86_64)
     abi="${target#android-}"
     ndk="${NDK_HOME:-${ANDROID_NDK_HOME:-}}"
     test -n "$ndk" || { echo 'Set NDK_HOME to an Android NDK installation.' >&2; exit 1; }
     toolchain="$ndk/toolchains/llvm/prebuilt/linux-x86_64"
     test -d "$toolchain" || { echo 'Build the Android media component on Linux.' >&2; exit 1; }
-    if test "$abi" = arm64-v8a; then arch=aarch64; triple=aarch64-linux-android; else arch=x86_64; triple=x86_64-linux-android; fi
+    case "$abi" in
+      arm64-v8a) arch=aarch64; triple=aarch64-linux-android ;;
+      armeabi-v7a) arch=arm; triple=armv7a-linux-androideabi ;;
+      x86) arch=x86; triple=i686-linux-android ;;
+      x86_64) arch=x86_64; triple=x86_64-linux-android ;;
+    esac
     compiler="$toolchain/bin/${triple}24-clang"
     strip_tool="$toolchain/bin/llvm-strip"
     options+=(

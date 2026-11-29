@@ -56,7 +56,6 @@ impl Stories {
             "{:x}",
             Sha256::digest(serde_json::to_vec(&(
                 self.source.manifest.platform,
-                &self.source.manifest.version,
                 route,
                 entry
             ))?)

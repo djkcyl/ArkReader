@@ -1,5 +1,5 @@
 import { desktop, isMobile, isWeb } from './platform';
-import { resourceRequest, type OperationStatus } from './resource-api';
+import { resourceRequest, prepareRemoteOperation, type OperationStatus } from './resource-api';
 import './desktop-shell.css';
 import './qol.css';
 import { mountWindowChrome } from './window-chrome';
@@ -32,7 +32,11 @@ interface Storage extends Status {
   originalBytes: number | null;
   originalFiles: number | null;
   temporaryBytes: number | null;
-  startupBytes: number | null;
+  reusableBytes: number | null;
+  indexBytes: number | null;
+  unusedBytes: number | null;
+  reclaimableBytes: number | null;
+  inUseBytes: number | null;
   scanned: boolean;
 }
 export function formatBytes(bytes: number | null): string {
@@ -86,22 +90,30 @@ export function mountDesktopShell(options: {
         <h1>资源与资料库</h1>
         <p>按需下载，随时阅读。</p>
       </div>
-      <div class="desktop-heading-actions"><button id="resource-refresh">刷新占用 ↻</button></div>
+      <div class="desktop-heading-actions">
+        <button id="resource-refresh">刷新统计 ↻</button
+        ><button id="resource-story-cache">管理已下载剧情</button>
+      </div>
     </div>
     <div class="desktop-storage-grid">
       <article>
         <span>已下载资源</span><strong id="storage-original">待统计</strong
-        ><small id="storage-files">下载后保留，可重复使用</small>
+        ><small id="storage-files">原始资源包与内置文件，多个剧情可共用</small>
       </article>
       <article>
-        <span>播放缓存</span><strong id="storage-temp">待统计</strong
-        ><small>退出应用自动清理</small>
+        <span>已解包缓存</span><strong id="storage-reusable">待统计</strong
+        ><small>已生成的界面、图片和音乐，下次直接复用</small>
       </article>
       <article>
-        <span>可用剧情</span><strong id="storage-stories">—</strong
-        ><small id="storage-version">读取目录状态…</small>
+        <span>临时文件</span><strong id="storage-temp">待统计</strong
+        ><small id="storage-temp-hint">本次运行生成的文件，退出应用自动清理</small>
       </article>
     </div>
+    <p class="desktop-storage-note">
+      <span id="storage-stories"></span> · <span id="storage-version"></span> ·
+      <span id="storage-index">索引数据：待统计</span>
+    </p>
+    <p class="storage-protection-note">以下清理均保留设置、收藏和阅读记录。</p>
     <article class="desktop-card library-location">
       <h2>资料库位置</h2>
       <div class="library-path-row">
@@ -115,13 +127,66 @@ export function mountDesktopShell(options: {
     </article>
     <article class="desktop-card cache-policy">
       <div>
-        <h2>清理缓存</h2>
-        <p id="storage-startup">启动缓存：待统计</p>
-        <p>清理后，下次启动和播放需要重新准备。</p>
-        <small>已下载资源、收藏和阅读记录会保留。</small>
+        <h2>清理剧情解包缓存</h2>
+        <p id="storage-reclaimable">可清理缓存：待统计</p>
+        <dl class="cache-policy-scope">
+          <div>
+            <dt>删除</dt>
+            <dd>剧情图片、音频、视频等闲置的解包文件和转换结果。</dd>
+          </div>
+          <div>
+            <dt>保留</dt>
+            <dd>原始下载包，以及常用界面、字体、封面和主页音乐的缓存。</dd>
+          </div>
+        </dl>
+        <p class="cache-policy-effect">下次播放或查看图片时，按需从原始包重新生成。</p>
       </div>
-      <button id="resource-clear" data-resource-action>清理缓存</button>
-    </article>`;
+      <button id="resource-clear" data-resource-action>清理剧情解包缓存</button>
+    </article>
+    <article class="desktop-card cache-policy">
+      <div>
+        <h2>删除不再需要的原始包</h2>
+        <p id="storage-unused">可删除原始包：待统计</p>
+        <dl class="cache-policy-scope">
+          <div>
+            <dt>删除</dt>
+            <dd>没有任何已下载剧情或常用界面需要的原始包及其校验文件。</dd>
+          </div>
+          <div>
+            <dt>保留</dt>
+            <dd>已下载剧情需要的原始包、共用资源，以及已解包的缓存。</dd>
+          </div>
+        </dl>
+        <p class="cache-policy-effect">
+          与是否解包、是否看过无关。以后再次需要这些包时会重新下载。
+        </p>
+      </div>
+      <button id="resource-prune" data-resource-action>删除不再需要的原始包</button>
+    </article>
+    <article class="desktop-card cache-policy">
+      <div>
+        <h2>清空全部解包缓存</h2>
+        <p>用于排查界面、图片或声音异常。</p>
+        <dl class="cache-policy-scope">
+          <div>
+            <dt>删除</dt>
+            <dd>界面和播放素材的全部解包缓存，包括字体、封面、音乐、剧情图片和影片。</dd>
+          </div>
+          <div>
+            <dt>保留</dt>
+            <dd>所有原始下载包；仍在使用的生成文件在退出应用后释放。</dd>
+          </div>
+        </dl>
+        <p class="cache-policy-effect">
+          下次使用时重新解包和转换，加载会变慢。原始包还在就无需重新下载。
+        </p>
+      </div>
+      <button id="resource-rebuild" data-resource-action>清空全部解包缓存</button>
+    </article>
+    <p class="storage-protection-note">
+      要删除某段或整章剧情的下载，请使用上方的“管理已下载剧情”。
+    </p>`;
+  resources.append(resources.querySelector('.library-location')!);
   const about = document.createElement('section');
   about.id = 'desktop-about';
   about.className = 'desktop-page';
@@ -189,8 +254,10 @@ export function mountDesktopShell(options: {
       </article>
       <article class="desktop-card">
         <h2>缓存与声音</h2>
-        <h3>提前缓存</h3>
-        <p>在剧情目录缓存单段，或前往“缓存”批量下载。已缓存的剧情可离线阅读。</p>
+        <h3>下载与清理</h3>
+        <p>
+          在“下载”中查看已下载剧情，按章节筛选、批量下载或删除。常用界面保留复用，其余文件可在“资源”中分类清理。
+        </p>
         <h3>分开调节音量</h3>
         <p>“声音”页可分别调节界面音效、主页音乐和剧情播放音量。</p>
         <h3>本地记录</h3>
@@ -226,6 +293,10 @@ export function mountDesktopShell(options: {
     poll: ReturnType<typeof setTimeout> | undefined,
     jobRunning = false,
     scanBusy = false,
+    scanQueued = false,
+    storageSeen = false,
+    reclaimableBytes: number | null = null,
+    unusedBytes: number | null = null,
     refreshGeneration = 0,
     noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function message(value: string, error = false) {
@@ -237,7 +308,11 @@ export function mountDesktopShell(options: {
   }
   function controls() {
     for (const button of resources.querySelectorAll<HTMLButtonElement>('[data-resource-action]'))
-      button.disabled = busy || jobRunning;
+      button.disabled =
+        busy ||
+        jobRunning ||
+        (button.id === 'resource-clear' && reclaimableBytes === 0) ||
+        (button.id === 'resource-prune' && unusedBytes === 0);
     $<HTMLButtonElement>('resource-refresh').disabled = scanBusy;
   }
   function show(page: ApplicationPage) {
@@ -281,7 +356,7 @@ export function mountDesktopShell(options: {
       show(button.dataset.page as 'library' | 'resources' | 'audio' | 'about' | 'downloads');
   function displayStatus(data: Status) {
     versions.update(data.resourceUpdate);
-    $('storage-stories').textContent = data.storyPlayerScripts.toLocaleString();
+    $('storage-stories').textContent = `目录共 ${data.storyPlayerScripts.toLocaleString()} 段剧情`;
     $('storage-version').textContent = data.version ? `版本 ${data.version}` : '尚未建立目录';
     jobRunning = data.job.running;
     controls();
@@ -299,13 +374,30 @@ export function mountDesktopShell(options: {
   function displayStorage(data: Storage) {
     displayStatus(data);
     displayPath(data.dataPath);
+    if (!data.scanned && storageSeen) return;
+    if (data.scanned) storageSeen = true;
     $('storage-original').textContent = formatBytes(data.originalBytes);
     $('storage-temp').textContent = formatBytes(data.temporaryBytes);
-    $('storage-startup').textContent = '启动缓存：' + formatBytes(data.startupBytes);
+    $('storage-temp-hint').textContent = data.inUseBytes
+      ? `其中 ${formatBytes(data.inUseBytes)} 仍在使用，退出应用后释放`
+      : '本次运行生成的文件，退出应用自动清理';
+    $('storage-reusable').textContent = formatBytes(data.reusableBytes);
+    $('storage-index').textContent = '索引数据：' + formatBytes(data.indexBytes);
+    $('storage-unused').textContent =
+      data.unusedBytes === 0
+        ? '暂无可删除的多余原始包'
+        : '可删除原始包：' + formatBytes(data.unusedBytes);
+    reclaimableBytes = data.reclaimableBytes;
+    unusedBytes = data.unusedBytes;
+    $('storage-reclaimable').textContent =
+      reclaimableBytes === 0
+        ? '暂无可清理的剧情解包缓存'
+        : '可清理缓存：' + formatBytes(reclaimableBytes);
+    controls();
     $('storage-files').textContent =
       data.originalFiles === null
-        ? '点击“刷新占用”统计'
-        : `${data.originalFiles.toLocaleString()} 个缓存文件`;
+        ? '点击“刷新统计”查看'
+        : `${data.originalFiles.toLocaleString()} 个原始文件 · 多段剧情可共用`;
   }
   async function refresh() {
     const generation = ++refreshGeneration;
@@ -320,7 +412,11 @@ export function mountDesktopShell(options: {
     }
   }
   async function scan() {
-    if (scanBusy) return;
+    if (scanBusy) {
+      scanQueued = true;
+      return;
+    }
+    scanQueued = false;
     scanBusy = true;
     controls();
     try {
@@ -330,6 +426,7 @@ export function mountDesktopShell(options: {
     } finally {
       scanBusy = false;
       controls();
+      if (scanQueued && document.body.dataset.desktopPage === 'resources') void scan();
     }
   }
   async function action(work: () => Promise<void>) {
@@ -348,28 +445,58 @@ export function mountDesktopShell(options: {
     }
   }
   $('resource-refresh').onclick = () => void scan();
+  $('resource-story-cache').onclick = () =>
+    document.dispatchEvent(new Event('arkreader-manage-downloads'));
   $('resource-open').onclick = () =>
     void desktop.openLibrary().catch((error) => message(String(error), true));
   if (isMobile || isWeb) $('resource-open').closest('article')?.setAttribute('hidden', '');
-  document.addEventListener('arkreader-cache-finished', () => void scan());
+  document.addEventListener('arkreader-cache-finished', () => {
+    if (document.body.dataset.desktopPage === 'resources') void scan();
+  });
   document.addEventListener('arkreader-storage-error', (event) =>
     message(String((event as CustomEvent).detail), true),
   );
-  $('resource-clear').onclick = () =>
-    void action(async () => {
-      if (
-        !(await confirmAction(
-          '清理缓存？',
-          '清理后，启动和播放需要重新准备。\n已下载资源、收藏和阅读记录会保留。',
-          '清理',
-        ))
-      )
-        return;
-      await resourceRequest('/api/cache/clear', {});
-      await options.reload();
-      await scan();
-      message('缓存已清理，已下载资源与阅读记录已保留。');
-    });
+  for (const [id, scope, title, detail, finished] of [
+    [
+      'resource-clear',
+      'optional',
+      '清理剧情解包缓存？',
+      '删除：剧情图片、音频、视频等闲置的解包文件和转换结果。\n保留：原始下载包、常用界面、字体、封面和主页音乐缓存，以及设置、收藏和阅读记录。\n下次播放或查看图片时，从原始包按需重新生成。',
+      '剧情解包缓存已清理，原始下载包和常用界面缓存已保留。',
+    ],
+    [
+      'resource-prune',
+      'unused',
+      '删除不再需要的原始包？',
+      '删除：没有任何已下载剧情或常用界面需要的原始包及其校验文件。\n保留：已下载剧情需要的包、共用资源、已解包缓存，以及设置、收藏和阅读记录。\n与是否解包、是否看过无关。以后再次需要这些包时会重新下载。',
+      '多余原始包已删除，已下载剧情需要的包和已解包缓存已保留。',
+    ],
+    [
+      'resource-rebuild',
+      'rebuild',
+      '清空全部解包缓存？',
+      '删除：界面和播放素材的全部解包缓存，包括字体、封面、音乐、剧情图片和影片。\n保留：所有原始下载包，以及设置、收藏和阅读记录。仍在使用的生成文件在退出应用后释放。\n下次使用时重新解包和转换，加载会变慢。原始包还在就无需重新下载。',
+      '解包缓存已清空，原始下载包已保留。下次使用时会重新生成。',
+    ],
+  ] as const)
+    $(id).onclick = () =>
+      void action(async () => {
+        if (!(await confirmAction(title, detail, '确认清理'))) return;
+        try {
+          const result = await prepareRemoteOperation<{ removedBytes: number }>(
+            '/api/storage/cleanup',
+            { scope },
+            new AbortController().signal,
+            (state) => message(state.message),
+          );
+          message(`已清理 ${formatBytes(result.removedBytes)}。${finished}`);
+        } finally {
+          // A cancelled or failed cleanup may already have removed some files.
+          if (scope !== 'unused')
+            document.dispatchEvent(new Event('arkreader-gallery-cache-cleared'));
+          document.dispatchEvent(new Event('arkreader-downloads-changed'));
+        }
+      });
   function displayPath(path: string) {
     const field = $<HTMLInputElement>('storage-path');
     field.value = path.replace(/^\\\\\?\\/, '');

@@ -28,6 +28,10 @@ struct FileStamp {
 struct Record {
     identity: String,
     files: Vec<FileStamp>,
+    #[serde(default)]
+    bundles: BTreeSet<String>,
+    #[serde(default)]
+    label: String,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Item {
@@ -54,6 +58,10 @@ pub struct Store {
     #[serde(skip)]
     last_save: Option<Instant>,
 }
+pub(crate) struct Bindings {
+    context: String,
+    bundles: BTreeMap<String, String>,
+}
 
 fn stamp(root: &Path, path: &Path) -> Result<FileStamp> {
     let path = path.canonicalize()?;
@@ -73,6 +81,41 @@ fn stamp(root: &Path, path: &Path) -> Result<FileStamp> {
     })
 }
 impl Store {
+    pub(crate) fn paths(&self, except: &BTreeSet<String>) -> BTreeSet<String> {
+        self.records
+            .iter()
+            .filter(|(id, _)| !except.contains(*id))
+            .flat_map(|(_, r)| r.files.iter().map(|f| f.path.clone()))
+            .collect()
+    }
+    pub(crate) fn selected_paths(&self, ids: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        ensure!(
+            !ids.is_empty() && ids.iter().all(|id| self.records.contains_key(id)),
+            "请选择已有下载记录的剧情。"
+        );
+        Ok(self
+            .records
+            .iter()
+            .filter(|(id, _)| ids.contains(*id))
+            .flat_map(|(_, r)| r.files.iter().map(|f| f.path.clone()))
+            .collect())
+    }
+    pub(crate) fn forget(&mut self, data: &Path, ids: &BTreeSet<String>) -> Result<()> {
+        self.records.retain(|id, _| !ids.contains(id));
+        if let Some(queue) = &mut self.queue {
+            queue.items.retain(|item| !ids.contains(&item.id));
+            queue.completed = queue
+                .items
+                .iter()
+                .filter(|i| i.state == "completed")
+                .count();
+            queue.failed = queue.items.iter().filter(|i| i.state == "failed").count();
+            if queue.items.is_empty() {
+                self.queue = None;
+            }
+        }
+        self.save(data, true)
+    }
     pub fn load(root: &Path) -> Self {
         let mut store = fs::read(root.join("story-cache.json"))
             .ok()
@@ -106,8 +149,25 @@ impl Store {
         let mut cached = Vec::new();
         let mut stale = Vec::new();
         let mut memo = BTreeMap::new();
+        let protected = crate::storage::protected_downloads(version);
+        let mut references = BTreeMap::<&str, usize>::new();
+        for record in self.records.values() {
+            for file in &record.files {
+                *references.entry(&file.path).or_default() += 1;
+            }
+        }
+        let sizes = references
+            .keys()
+            .map(|p| (*p, crate::storage::file_size(data, p)))
+            .collect::<BTreeMap<_, _>>();
+        let mut entries = Vec::new();
         for (id, record) in &self.records {
-            let valid = record.identity == identity
+            let expected = if record.bundles.is_empty() {
+                Some(identity.to_owned())
+            } else {
+                record_identity(version, id, &record.bundles).ok()
+            };
+            let valid = expected.as_deref() == Some(record.identity.as_str())
                 && !record.files.is_empty()
                 && record.files.iter().all(|expected| {
                     *memo
@@ -127,6 +187,36 @@ impl Store {
             } else {
                 stale.push(id);
             }
+            let bytes = record
+                .files
+                .iter()
+                .filter(|f| crate::storage::is_download(&f.path))
+                .map(|f| sizes[f.path.as_str()])
+                .sum::<u64>();
+            let removable = record
+                .files
+                .iter()
+                .filter(|f| {
+                    crate::storage::is_download(&f.path)
+                        && references[f.path.as_str()] == 1
+                        && !protected.contains(&f.path)
+                })
+                .map(|f| crate::storage::download_size(data, &f.path))
+                .sum::<u64>();
+            let label = version
+                .base
+                .catalog
+                .stories
+                .iter()
+                .find(|s| s.id == *id)
+                .map(|s| s.label.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if record.label.is_empty() {
+                    id
+                } else {
+                    &record.label
+                });
+            entries.push(json!({"id":id,"label":label,"state":if valid{"ready"}else{"stale"},"bytes":bytes,"removableBytes":removable}));
         }
         let queue = self.queue.as_ref().map(|queue| {
             let current = job.filter(|job| job.id == queue.id && job.kind == Kind::Cache);
@@ -161,18 +251,54 @@ impl Store {
                 .extend(details.as_object().unwrap().clone());
             value
         });
-        Ok(json!({"cached":cached,"stale":stale,"job":queue}))
+        Ok(json!({"cached":cached,"stale":stale,"entries":entries,"job":queue}))
     }
 }
 
 impl Engine {
+    pub(crate) fn record_download(
+        &self,
+        version: &Version,
+        id: &str,
+        bundles: BTreeSet<String>,
+        files: Vec<PathBuf>,
+    ) -> Result<()> {
+        let files = files
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|p| p.is_file())
+            .map(|p| stamp(&self.data, &p))
+            .collect::<Result<Vec<_>>>()?;
+        if files.is_empty() {
+            return Ok(());
+        }
+        let record = Record {
+            identity: record_identity(version, id, &bundles)?,
+            files,
+            bundles,
+            label: version
+                .base
+                .catalog
+                .stories
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.label.clone())
+                .unwrap_or_else(|| id.into()),
+        };
+        let mut store = self.cache_store.lock().unwrap();
+        store.records.insert(id.into(), record);
+        store.save(&self.data, true)
+    }
     pub async fn cache_status(&self) -> Result<Value> {
         let version = self.current().await?;
-        self.cache_store.lock().unwrap().status(
+        let mut value = self.cache_store.lock().unwrap().status(
             &self.data,
             &version,
             self.jobs.latest(Some(Kind::Cache)).as_ref(),
-        )
+        )?;
+        value["busy"] = self.jobs.busy().into();
+        Ok(value)
     }
     pub async fn start_cache(self: &Arc<Self>, ids: Vec<String>) -> Result<Arc<Progress>> {
         ensure!(
@@ -347,13 +473,12 @@ impl Engine {
             client: client.clone(),
             store: self.store.clone(),
         };
-        let cache_identity = version.content_key.clone();
         for (id, plan, own) in plans {
             crate::error::checkpoint(&job.cancel)?;
             self.cache_item(&job, &id, "downloading", None)?;
             let result: Result<Vec<PathBuf>> = async {
                 let mut files = source
-                    .prefetch(&own.into_iter().collect::<Vec<_>>(), 4)
+                    .prefetch(&own.iter().cloned().collect::<Vec<_>>(), 4)
                     .await?;
                 for movie in &plan.historical {
                     let historical = Source::new(
@@ -413,19 +538,7 @@ impl Engine {
             .await;
             match result {
                 Ok(files) => {
-                    let files = files
-                        .into_iter()
-                        .collect::<BTreeSet<_>>()
-                        .into_iter()
-                        .map(|path| stamp(&self.data, &path))
-                        .collect::<Result<Vec<_>>>()?;
-                    self.cache_store.lock().unwrap().records.insert(
-                        id.clone(),
-                        Record {
-                            identity: cache_identity.clone(),
-                            files,
-                        },
-                    );
+                    self.record_download(&version, &id, own, files)?;
                     self.cache_item(&job, &id, "completed", None)?;
                 }
                 Err(error) => {
@@ -439,4 +552,59 @@ impl Engine {
         let queue = store.queue.as_ref().context("Cache queue disappeared")?;
         Ok(json!({"completed":queue.completed,"failed":queue.failed}))
     }
+}
+
+fn record_identity(version: &Version, id: &str, bundles: &BTreeSet<String>) -> Result<String> {
+    let index = &version.index;
+    if version.download_bindings.get().is_none() {
+        let mut routes: BTreeMap<&str, Vec<(&str, &str, &crate::model::Route)>> = BTreeMap::new();
+        for (kind, table) in [
+            ("routes", &index.routes),
+            ("media", &index.media),
+            ("summaries", &index.summaries),
+        ] {
+            for (key, route) in table {
+                routes
+                    .entry(&route.bundle)
+                    .or_default()
+                    .push((kind, key, route));
+            }
+        }
+        let mut signatures = BTreeMap::new();
+        for (name, entry) in &index.source.entries {
+            signatures.insert(
+                name.clone(),
+                crate::artifacts::fingerprint(&(
+                    entry.content_identity(),
+                    index.dependencies.get(name),
+                    routes.get(name.as_str()),
+                ))?,
+            );
+        }
+        let context = crate::artifacts::fingerprint(&(
+            crate::RESOURCE_REVISION,
+            &index.variables,
+            &index.review,
+            &index.entries,
+            &version.client.identity,
+        ))?;
+        let _ = version.download_bindings.set(Bindings {
+            context,
+            bundles: signatures,
+        });
+    }
+    let bindings = version.download_bindings.get().unwrap();
+    let entries = bundles
+        .iter()
+        .map(|name| {
+            Ok((
+                name,
+                bindings
+                    .bundles
+                    .get(name)
+                    .context("下载依赖已不在当前资源清单中")?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    crate::artifacts::fingerprint(&(&bindings.context, index.stories.get(id), entries))
 }

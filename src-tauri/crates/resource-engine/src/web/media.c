@@ -50,10 +50,20 @@ ArkMovie *ark_media_open(const char *video, const char *audio, const char *outpu
     CHECK(avformat_open_input(&m->video, video, NULL, NULL));
     CHECK(avformat_find_stream_info(m->video, NULL));
     CHECK(m->vi = av_find_best_stream(m->video, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0));
+    AVCodecParameters *vp = m->video->streams[m->vi]->codecpar;
+    if (vp->codec_id != AV_CODEC_ID_VP9) { error = AVERROR_INVALIDDATA; goto failed; }
+    CHECK(avformat_alloc_output_context2(&m->output, NULL, "webm", output));
+    AVStream *v = avformat_new_stream(m->output, NULL);
+    m->picture = av_packet_alloc();
+    if (!v || !m->picture) { error = AVERROR(ENOMEM); goto failed; }
+    CHECK(avcodec_parameters_copy(v->codecpar, vp));
+    v->codecpar->codec_tag = 0;
+    v->time_base = m->video->streams[m->vi]->time_base;
+    v->avg_frame_rate = m->video->streams[m->vi]->avg_frame_rate;
+    if (!audio || !*audio) { m->audio_eof = 1; goto ready; }
     CHECK(avformat_open_input(&m->audio, audio, NULL, NULL));
     CHECK(avformat_find_stream_info(m->audio, NULL));
     CHECK(m->ai = av_find_best_stream(m->audio, AVMEDIA_TYPE_AUDIO, -1, -1, NULL, 0));
-    AVCodecParameters *vp = m->video->streams[m->vi]->codecpar;
     AVCodecParameters *ap = m->audio->streams[m->ai]->codecpar;
     if (vp->codec_id != AV_CODEC_ID_VP9 || ap->codec_id != AV_CODEC_ID_ADPCM_ADX) { error = AVERROR_INVALIDDATA; goto failed; }
     const AVCodec *decoder = avcodec_find_decoder(ap->codec_id);
@@ -65,15 +75,9 @@ ArkMovie *ark_media_open(const char *video, const char *audio, const char *outpu
     CHECK(avcodec_parameters_to_context(m->decoder, ap));
     m->decoder->thread_count = 1;
     CHECK(avcodec_open2(m->decoder, decoder, NULL));
-    CHECK(avformat_alloc_output_context2(&m->output, NULL, "webm", output));
     CHECK(avformat_alloc_output_context2(&m->soundtrack, NULL, "wav", soundtrack));
-    AVStream *v = avformat_new_stream(m->output, NULL);
     AVStream *a = avformat_new_stream(m->soundtrack, NULL);
-    if (!v || !a) { error = AVERROR(ENOMEM); goto failed; }
-    CHECK(avcodec_parameters_copy(v->codecpar, vp));
-    v->codecpar->codec_tag = 0;
-    v->time_base = m->video->streams[m->vi]->time_base;
-    v->avg_frame_rate = m->video->streams[m->vi]->avg_frame_rate;
+    if (!a) { error = AVERROR(ENOMEM); goto failed; }
     m->encoder->sample_rate = m->decoder->sample_rate;
     m->encoder->sample_fmt = AV_SAMPLE_FMT_S16;
     m->encoder->time_base = (AVRational){1, m->encoder->sample_rate};
@@ -89,16 +93,17 @@ ArkMovie *ark_media_open(const char *video, const char *audio, const char *outpu
     CHECK(swr_init(m->resampler));
     m->fifo = av_audio_fifo_alloc(m->encoder->sample_fmt, m->encoder->ch_layout.nb_channels, m->frame_samples * 2);
     m->decoded = av_frame_alloc(); m->converted = av_frame_alloc(); m->frame = av_frame_alloc();
-    m->input = av_packet_alloc(); m->picture = av_packet_alloc(); m->sound = av_packet_alloc();
+    m->input = av_packet_alloc(); m->sound = av_packet_alloc();
     if (!m->fifo || !m->decoded || !m->converted || !m->frame || !m->input || !m->picture || !m->sound) { error = AVERROR(ENOMEM); goto failed; }
-    CHECK(avio_open(&m->output->pb, output, AVIO_FLAG_WRITE));
     CHECK(avio_open(&m->soundtrack->pb, soundtrack, AVIO_FLAG_WRITE));
+ready:
+    CHECK(avio_open(&m->output->pb, output, AVIO_FLAG_WRITE));
     AVDictionary *options = NULL;
     av_dict_set(&options, "cues_to_front", "1", 0);
     error = avformat_write_header(m->output, &options);
     av_dict_free(&options);
     if (error < 0) goto failed;
-    CHECK(avformat_write_header(m->soundtrack, NULL));
+    if (m->soundtrack) CHECK(avformat_write_header(m->soundtrack, NULL));
     *failure = 0;
     return m;
 failed:
@@ -191,7 +196,7 @@ int ark_media_step(ArkMovie *m, int budget) {
         }
         if (!m->have_picture && !m->have_sound) {
             error = av_write_trailer(m->output);
-            int audio_error = av_write_trailer(m->soundtrack);
+            int audio_error = m->soundtrack ? av_write_trailer(m->soundtrack) : 0;
             m->done = 1;
             return error < 0 ? error : audio_error;
         }

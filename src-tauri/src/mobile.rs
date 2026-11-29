@@ -40,6 +40,12 @@ pub fn playing(app: &tauri::AppHandle, value: bool) -> Result<(), String> {
         .run_mobile_plugin::<()>("playerMode", json!({"playing":value}))
         .map_err(|error| error.to_string())
 }
+pub fn catalog(app: &tauri::AppHandle, active: bool) -> Result<(), String> {
+    app.state::<Bridge>()
+        .0
+        .run_mobile_plugin::<()>("catalogMode", json!({"active":active}))
+        .map_err(|error| error.to_string())
+}
 pub fn quit(app: &tauri::AppHandle) -> Result<(), String> {
     app.state::<Bridge>()
         .0

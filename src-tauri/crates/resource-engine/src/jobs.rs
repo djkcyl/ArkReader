@@ -28,10 +28,11 @@ impl Jobs {
     pub fn create(&self, kind: Kind, automatic: bool) -> Result<Arc<Progress>> {
         let mut entries = self.entries.lock().unwrap();
         ensure!(
-            !entries
-                .values()
-                .any(|job| job.running()
-                    && ((kind == Kind::HomeMusic) == (job.kind == Kind::HomeMusic))),
+            !entries.values().any(|job| job.running()
+                && (kind == Kind::Storage
+                    || job.kind == Kind::Storage
+                    || job.kind == kind
+                    || (!kind.background() && !job.kind.background()))),
             "资源正在处理中，请稍后再试。"
         );
         let id = self.sequence.fetch_add(1, Ordering::Relaxed).to_string();
@@ -75,7 +76,7 @@ impl Jobs {
             .lock()
             .unwrap()
             .values()
-            .filter(|job| kind.map_or(job.kind != Kind::HomeMusic, |kind| job.kind == kind))
+            .filter(|job| kind.map_or(!job.kind.background(), |kind| job.kind == kind))
             .max_by_key(|job| job.id.parse::<u64>().unwrap_or(0))
             .cloned()
     }

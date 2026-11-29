@@ -19,3 +19,60 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* Library management confirmations need readable text in portrait windows. */
+@media (max-width: 700px) {
+  #action-confirm.native-prompt {
+    position: fixed;
+    width: calc(100vw - 32px);
+    max-height: calc(100dvh - 48px);
+    aspect-ratio: auto;
+  }
+  #action-confirm.native-prompt[open] {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  #action-confirm > .native-widget-art {
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+  #action-confirm .native-prompt-content {
+    position: relative;
+    inset: auto !important;
+    grid-column: 1 / -1;
+    width: 100% !important;
+    height: auto !important;
+    max-height: calc(100dvh - 96px);
+    padding: 20px;
+    text-align: left;
+    font-size: 14px !important;
+    scrollbar-width: thin;
+  }
+  #action-confirm .native-prompt-text {
+    align-items: stretch;
+    justify-content: flex-start;
+    padding: 0;
+    gap: 12px;
+  }
+  #action-confirm-heading {
+    font-size: 17px;
+  }
+  #action-confirm .prompt-track {
+    display: none;
+  }
+  #action-confirm .native-prompt-button {
+    position: relative;
+    inset: auto !important;
+    width: 100% !important;
+    height: 48px !important;
+  }
+  #action-confirm :is(.native-prompt-button-art, .native-prompt-button-label) {
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+  }
+  #action-confirm .native-prompt-button-label {
+    font-size: 15px !important;
+  }
+}

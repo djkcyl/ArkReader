@@ -5,6 +5,22 @@
 // UI::Canvas::AlignCanvasRectTransformWithCamera (0xC4F500) puts it at z=90.
 export const EFFECT_WORLD_Z = 90,
   SCENE_CAMERA_Z = -10;
+/** UIParticle's bake camera is at (0, 0, -1000) canvas pixels. Facing billboards
+ * use position minus camera, crossed with camera-up, in ParticleGeometryUtils. */
+export function uiFacingOffset(position: number[], offset: number[]): number[] {
+  const normalize = (v: number[], fallback: number[]) => {
+    const length = Math.hypot(...v);
+    return length > 1e-15 ? v.map((x) => x / length) : fallback;
+  };
+  const forward = normalize([position[0], position[1], position[2] + 10], [0, 0, 1]);
+  const right = normalize([forward[2], 0, -forward[0]], [1, 0, 0]);
+  const up = [
+    forward[1] * right[2],
+    forward[2] * right[0] - forward[0] * right[2],
+    -forward[1] * right[0],
+  ];
+  return right.map((v, i) => v * offset[0] + up[i] * offset[1]);
+}
 export function meshVertexOffset(
   vertex: number[],
   size: number[],

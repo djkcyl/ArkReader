@@ -9,7 +9,13 @@ export function clientDownloads(directory, version, sourceCommit) {
   const files = new Map(),
     packages = [],
     sums = [];
-  for (const platform of ['windows-x64', 'macos-arm64', 'linux-x64', 'android-arm64']) {
+  for (const platform of [
+    'windows-x64',
+    'macos-arm64',
+    'linux-x64',
+    'android-arm64',
+    'android-universal',
+  ]) {
     const record = JSON.parse(
       fs.readFileSync(path.join(directory, `build-${platform}.json`), 'utf8'),
     );

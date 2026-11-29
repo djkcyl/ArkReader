@@ -42,6 +42,10 @@ try {
   await fs.writeFile(path.join(root, 'artifacts/native-startup.log'), output);
   assert.equal(code, 0, output);
   assert(output.includes('ARKREADER_DIAGNOSTIC main_ui_ready'), output);
+  assert(
+    !/webview_process_failed|webview_recovery_requested|webview_recreated|ui_recovery/.test(output),
+    output,
+  );
   assert(output.includes('ARKREADER_MEDIA_VERIFIED'), output);
   assert(!output.includes('ARKREADER_MEDIA_FAILED'), output);
   console.log('Native startup, movie picture/audio and seeking passed.');

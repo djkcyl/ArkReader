@@ -40,11 +40,11 @@ impl Health {
 }
 
 pub fn configure_process() {
-    // RTSS documents this opt-out for incompatible applications. It is scoped
-    // to this process and inherited WebView2 children; no global RTSS profile,
-    // other process or hardware acceleration setting is changed.
+    // RTSS interprets 0 as incompatible/disable hooking; 1 leaves hooking enabled.
+    // Set this before creating WebView2 so its browser/GPU children inherit it.
+    // Do not change the user's global overlay profile or disable GPU rendering.
     #[cfg(windows)]
-    std::env::set_var("RTSSHooksCompatibility", "1");
+    std::env::set_var("RTSSHooksCompatibility", "0");
 }
 
 #[derive(Clone, Copy)]

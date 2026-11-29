@@ -1,0 +1,41 @@
+.native-review-viewport {
+  position: absolute;
+  pointer-events: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+.native-review-content {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+}
+.native-review-rows .native-review-content {
+  flex-direction: column;
+}
+.native-review-item {
+  position: relative;
+  flex: none;
+}
+.native-review-play:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -3px;
+}
+.native-review-list .native-catalog-text {
+  overflow: hidden;
+}
+.native-review-backdrop {
+  filter: blur(14px);
+  transform: scale(1.04);
+  transform-origin: center;
+}
+.native-review-scrollbar {
+  position: absolute;
+  pointer-events: auto;
+  touch-action: none;
+}
+.native-review-scrollbar-thumb {
+  position: absolute;
+  top: 0;
+  background: #333;
+  pointer-events: none;
+}

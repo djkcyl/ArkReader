@@ -11,6 +11,7 @@ export function mountMobilePlatform(): void {
       const value = Math.max(0, Number(values[edge]) || 0);
       document.documentElement.style.setProperty(`--safe-${edge}`, `${value}px`);
     }
+    viewport();
   };
   window.addEventListener('arkreader-insets', (event) => {
     applyInsets((event as CustomEvent<Record<string, number>>).detail);
@@ -18,9 +19,23 @@ export function mountMobilePlatform(): void {
   const viewport = () => {
     const height = window.visualViewport?.height ?? window.innerHeight;
     document.documentElement.style.setProperty('--mobile-height', `${height}px`);
+    document.documentElement.style.setProperty(
+      '--mobile-width',
+      `${window.visualViewport?.width ?? innerWidth}px`,
+    );
+    document.documentElement.style.setProperty(
+      '--mobile-left',
+      `${window.visualViewport?.offsetLeft ?? 0}px`,
+    );
+    document.documentElement.style.setProperty(
+      '--mobile-top',
+      `${window.visualViewport?.offsetTop ?? 0}px`,
+    );
+    window.dispatchEvent(new Event('arkreader-mobile-viewport'));
   };
   viewport();
   window.visualViewport?.addEventListener('resize', viewport);
+  window.visualViewport?.addEventListener('scroll', viewport);
   window.addEventListener('resize', viewport);
   if (isNative)
     void invoke<Record<string, number>>('app_insets').then(applyInsets).catch(console.warn);

@@ -62,19 +62,76 @@ fn main() {
         files(&path, &mut inputs);
     }
     inputs.push(root.join("src-tauri/Cargo.lock"));
+    inputs.push(manifest.join("Cargo.toml"));
     inputs.sort();
     let mut digest = Sha256::new();
+    let mut resources = Sha256::new();
     for path in inputs {
-        digest.update(
-            path.strip_prefix(&root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/")
-                .as_bytes(),
-        );
-        digest.update(fs::read(path).unwrap());
+        let relative = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let bytes = fs::read(&path).unwrap();
+        digest.update(relative.as_bytes());
+        digest.update(&bytes);
+        // Lifecycle, storage and progress changes do not change decoded assets.
+        // New decoder source files are included unless explicitly administrative.
+        let administrative = path.strip_prefix(&manifest).ok().is_some_and(|p| {
+            matches!(
+                p.to_string_lossy().replace('\\', "/").as_str(),
+                "src/api.rs"
+                    | "src/engine.rs"
+                    | "src/artifacts.rs"
+                    | "src/cache.rs"
+                    | "src/jobs.rs"
+                    | "src/progress.rs"
+                    | "src/story_cache.rs"
+                    | "src/storage.rs"
+                    | "src/session.rs"
+                    | "src/runtime.rs"
+                    | "src/native_catalog/resources.rs"
+            )
+        });
+        if !administrative {
+            resources.update(relative.as_bytes());
+            if path.ends_with("Cargo.lock") {
+                // App release numbers are not decoder ABI changes.
+                let lock = String::from_utf8(bytes).unwrap();
+                let dependencies = lock
+                    .split("[[package]]")
+                    .filter(|section| {
+                        !section.lines().any(|line| {
+                            matches!(
+                                line.trim(),
+                                "name = \"arkreader-desktop\""
+                                    | "name = \"arkreader-resource-engine\""
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .join("[[package]]");
+                resources.update(dependencies.as_bytes());
+            } else if path.ends_with("Cargo.toml") {
+                let manifest = String::from_utf8(bytes).unwrap();
+                let mut package = false;
+                for line in manifest.lines() {
+                    if line.starts_with('[') {
+                        package = line == "[package]";
+                    }
+                    if !package {
+                        resources.update(line.as_bytes());
+                        resources.update(b"\n");
+                    }
+                }
+            } else {
+                resources.update(&bytes);
+            }
+        }
     }
-    digest.update(fs::read(output).unwrap());
+    let parser = fs::read(output).unwrap();
+    digest.update(&parser);
+    resources.update(&parser);
     println!(
         "cargo:rerun-if-changed={}",
         root.join("src-tauri/Cargo.lock").display()
@@ -82,5 +139,9 @@ fn main() {
     println!(
         "cargo:rustc-env=ARKREADER_DECODER_REVISION={:x}",
         digest.finalize()
+    );
+    println!(
+        "cargo:rustc-env=ARKREADER_RESOURCE_REVISION={:x}",
+        resources.finalize()
     );
 }

@@ -409,11 +409,6 @@ body:not(.playing) footer {
 #intro .hint {
   display: none;
 }
-#intro #loading {
-  margin-left: 212px;
-  color: #855e21;
-  font-size: 13px;
-}
 .archive-empty {
   padding: 80px 20px;
   text-align: center;
@@ -442,8 +437,7 @@ body:not(.playing) footer {
     font-size: 15px;
   }
   #catalog-detail,
-  #intro .start-row,
-  #intro #loading {
+  #intro .start-row {
     margin-left: 160px;
   }
   .chapter-layout {
@@ -545,8 +539,7 @@ body:not(.playing) footer {
     max-height: 55vh;
   }
   #catalog-detail,
-  #intro .start-row,
-  #intro #loading {
+  #intro .start-row {
     margin-left: 0;
   }
   #intro .start-row {
