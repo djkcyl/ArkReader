@@ -1,0 +1,49 @@
+/* App surfaces are controls, not documents. Opt readable/copyable content back in. */
+body {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+:where(
+  input:not(
+    [type='button'],
+    [type='submit'],
+    [type='reset'],
+    [type='checkbox'],
+    [type='radio'],
+    [type='range'],
+    [type='color'],
+    [type='file'],
+    [type='image'],
+    [type='hidden']
+  ),
+  textarea,
+  [contenteditable=''],
+  [contenteditable='true'],
+  [contenteditable='plaintext-only'],
+  .selectable-text,
+  pre,
+  [role='alert'],
+  details > p,
+  .desktop-card > p,
+  .app-guide p,
+  .app-shortcuts,
+  .cache-policy-scope dd,
+  .cache-policy-effect,
+  .desktop-fineprint,
+  .browser-help p,
+  .browser-help li,
+  body[data-state='failed'] #status,
+  #resource-message,
+  #playback-error-message,
+  [data-ui-detail]
+) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Controls stay unselectable even inside a readable paragraph or error message. */
+:where(button, a, label, select, option, summary, [role='button']) {
+  -webkit-user-select: none;
+  user-select: none;
+}

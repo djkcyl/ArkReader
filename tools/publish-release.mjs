@@ -79,50 +79,49 @@ for (const file of [
 fs.writeFileSync('release/SHA256SUMS.txt', checksums.sort().join('\n') + '\n');
 if (process.argv.includes('--check-only')) {
   console.log('All release artifacts match the source and checksums.');
-  process.exit(0);
-}
-
-const tag = `v${version}`;
-run('git', ['fetch', '--no-tags', 'origin', `refs/tags/${tag}`]);
-if (run('git', ['rev-parse', 'FETCH_HEAD^{commit}']) !== sourceCommit)
-  throw Error('Release tag does not match the build');
-let release;
-try {
-  release = JSON.parse(run('gh', ['release', 'view', tag, '--json', 'isDraft']));
-} catch (error) {
-  // A missing release is the only expected case here; authentication and network errors must fail.
-  if (!String(error.stderr).includes('release not found')) throw error;
-}
-if (release && !release.isDraft)
-  throw Error('This release is already published; published assets are immutable.');
-if (!release)
+} else {
+  const tag = `v${version}`;
+  run('git', ['fetch', '--no-tags', 'origin', `refs/tags/${tag}`]);
+  if (run('git', ['rev-parse', 'FETCH_HEAD^{commit}']) !== sourceCommit)
+    throw Error('Release tag does not match the build');
+  let release;
+  try {
+    release = JSON.parse(run('gh', ['release', 'view', tag, '--json', 'isDraft']));
+  } catch (error) {
+    // A missing release is the only expected case here; authentication and network errors must fail.
+    if (!String(error.stderr).includes('release not found')) throw error;
+  }
+  if (release && !release.isDraft)
+    throw Error('This release is already published; published assets are immutable.');
+  if (!release)
+    run('gh', [
+      'release',
+      'create',
+      tag,
+      '--verify-tag',
+      '--draft',
+      '--title',
+      `ArkReader ${version}`,
+      '--notes-file',
+      `docs/releases/${version}.md`,
+    ]);
   run('gh', [
     'release',
-    'create',
+    'upload',
     tag,
-    '--verify-tag',
-    '--draft',
-    '--title',
-    `ArkReader ${version}`,
-    '--notes-file',
-    `docs/releases/${version}.md`,
+    ...checksums.map((line) => path.join('release', line.split('  ')[1])),
+    'release/SHA256SUMS.txt',
+    '--clobber',
   ]);
-run('gh', [
-  'release',
-  'upload',
-  tag,
-  ...checksums.map((line) => path.join('release', line.split('  ')[1])),
-  'release/SHA256SUMS.txt',
-  '--clobber',
-]);
 
-run(process.execPath, [
-  'tools/publish-web.mjs',
-  archive,
-  sourceCommit,
-  '--downloads-dir',
-  'release',
-]);
+  run(process.execPath, [
+    'tools/publish-web.mjs',
+    archive,
+    sourceCommit,
+    '--downloads-dir',
+    'release',
+  ]);
 
-run('gh', ['release', 'edit', tag, '--draft=false', '--latest']);
-console.log(`Published ${tag} with the verified static Web ZIP.`);
+  run('gh', ['release', 'edit', tag, '--draft=false', '--latest']);
+  console.log(`Published ${tag} with the verified static Web ZIP.`);
+}

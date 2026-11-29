@@ -191,6 +191,23 @@ export class ReaderView {
     player.pressAdvance();
     this.applyScroll();
   }
+  clear(): void {
+    this.player = undefined;
+    this.wasVisible = false;
+    this.pointer = null;
+    this.version = this.choiceLine = -1;
+    this.lastFrame = 0;
+    this.scrollbar.cancel(true);
+    this.scroll.reset(0);
+    this.scrollbar.update(false);
+    this.selectable.reset();
+    this.content.replaceChildren();
+    this.rows.clear();
+    this.keys = [];
+    this.tops = [];
+    this.heights = [];
+    this.element.hidden = this.gradients.hidden = this.topButton.hidden = true;
+  }
   update(player: StoryPlayer, hidden = false): void {
     const visible = player.readerVisible && !hidden;
     this.gradients.hidden = !player.readerVisible;

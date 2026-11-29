@@ -3,6 +3,27 @@
   position: relative;
   min-width: 0;
 }
+#seek-overlay:not([hidden]) {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: #0008;
+  color: #fff;
+  text-align: center;
+  font:
+    16px/1.6 'Segoe UI',
+    'Microsoft YaHei',
+    sans-serif;
+}
+#seek-overlay > div {
+  padding: 16px 24px;
+  background: #171b1ee8;
+}
+#seek-overlay button {
+  color: #fff;
+}
 .playback-surface .stage {
   margin: 0;
 }

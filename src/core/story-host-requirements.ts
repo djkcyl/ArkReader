@@ -38,7 +38,7 @@ export function storyHostRequirements(commands: Command[]): Command[] {
   );
 }
 
-/** The standalone archive supports its own HOME and an explicit reader action
+/** The standalone archive supports its own HOME and automatic continuation
  * at the battle boundary. It has no arbitrary gameplay signal producer. */
 export function unsupportedStandaloneHostCommands(commands: Command[]): Command[] {
   const hasBattle = commands.some(

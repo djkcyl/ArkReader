@@ -240,6 +240,24 @@ export class HistoryView {
   private fit() {
     fitStageDialog(this.dialog, this.viewport);
   }
+  clear(): void {
+    this.player = undefined;
+    this.resume = false;
+    this.fade?.cancel();
+    this.fade = undefined;
+    this.closing = false;
+    this.dialog.close();
+    this.pointer = null;
+    this.scrollbar.cancel(true);
+    this.scroll.reset(0);
+    this.selectable.reset();
+    this.content.replaceChildren();
+    this.rows.clear();
+    this.keys = [];
+    this.tops = [];
+    this.heights = [];
+    this.signature = '';
+  }
   update(player: StoryPlayer): void {
     if (!this.dialog.open) return;
     this.selectable.update();

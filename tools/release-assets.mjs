@@ -14,6 +14,9 @@ async function manifest(id, files) {
     JSON.stringify({ format: 1, id, version, sourceCommit, files }, null, 2) + '\n',
   );
 }
+// Let the selected mode finish naturally. process.exit() can deadlock V8
+// shutdown while a background compiler is waiting for main-thread GC.
+// https://github.com/nodejs/node/issues/64274
 if (process.argv.includes('--web')) {
   const root = path.resolve('web-dist'),
     files = {};
@@ -52,9 +55,7 @@ if (process.argv.includes('--web')) {
   await fs.writeFile('release/SHA256SUMS-web.txt', `${hash}  ${name}\n`);
   await manifest('web', { [name]: hash });
   console.log(`${hash}  ${name}`);
-  process.exit(0);
-}
-if (process.argv.includes('--android')) {
+} else if (process.argv.includes('--android')) {
   const sdk = process.env.ANDROID_HOME ?? process.env.ANDROID_SDK_ROOT;
   if (!sdk) throw new Error('ANDROID_HOME is required to verify the release APKs');
   const versions = (await fs.readdir(path.join(sdk, 'build-tools')))
@@ -153,48 +154,48 @@ if (process.argv.includes('--android')) {
     await manifest(`android-${arch}`, { [name]: hash });
     console.log(`${hash}  ${name}`);
   }
-  process.exit(0);
-}
-const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
-const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
-const formats = {
-  windows: [
-    ['portable', '.zip', 'portable.zip'],
-    ['nsis', '-setup.exe', 'setup.exe'],
-  ],
-  macos: [
-    ['portable', '.zip', 'app.zip'],
-    ['dmg', '.dmg', 'dmg'],
-  ],
-  linux: [
-    ['appimage', '.AppImage', 'AppImage'],
-    ['deb', '.deb', 'deb'],
-  ],
-}[platform];
-await fs.mkdir('release', { recursive: true });
-const checksums = [];
-for (const [directory, extension, suffix] of formats) {
-  const folder = `src-tauri/target/release/bundle/${directory}`;
-  const files = (await fs.readdir(folder)).filter(
-    (name) => name.includes(version) && name.endsWith(extension),
+} else {
+  const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const formats = {
+    windows: [
+      ['portable', '.zip', 'portable.zip'],
+      ['nsis', '-setup.exe', 'setup.exe'],
+    ],
+    macos: [
+      ['portable', '.zip', 'app.zip'],
+      ['dmg', '.dmg', 'dmg'],
+    ],
+    linux: [
+      ['appimage', '.AppImage', 'AppImage'],
+      ['deb', '.deb', 'deb'],
+    ],
+  }[platform];
+  await fs.mkdir('release', { recursive: true });
+  const checksums = [];
+  for (const [directory, extension, suffix] of formats) {
+    const folder = `src-tauri/target/release/bundle/${directory}`;
+    const files = (await fs.readdir(folder)).filter(
+      (name) => name.includes(version) && name.endsWith(extension),
+    );
+    if (files.length !== 1)
+      throw new Error(`Expected one ${directory} package for ${version}, found ${files.length}`);
+    const source = path.join(folder, files[0]);
+    const separator = ['dmg', 'deb', 'AppImage'].includes(suffix) ? '.' : '-';
+    const name = `ArkReader-${version}-${platform}-${arch}${separator}${suffix}`;
+    const bytes = await fs.readFile(source);
+    await fs.writeFile(path.join('release', name), bytes);
+    checksums.push(`${createHash('sha256').update(bytes).digest('hex')}  ${name}`);
+  }
+  await fs.writeFile(`release/SHA256SUMS-${platform}-${arch}.txt`, checksums.join('\n') + '\n');
+  await manifest(
+    `${platform}-${arch}`,
+    Object.fromEntries(
+      checksums.map((line) => {
+        const [hash, file] = line.split('  ');
+        return [file, hash];
+      }),
+    ),
   );
-  if (files.length !== 1)
-    throw new Error(`Expected one ${directory} package for ${version}, found ${files.length}`);
-  const source = path.join(folder, files[0]);
-  const separator = ['dmg', 'deb', 'AppImage'].includes(suffix) ? '.' : '-';
-  const name = `ArkReader-${version}-${platform}-${arch}${separator}${suffix}`;
-  const bytes = await fs.readFile(source);
-  await fs.writeFile(path.join('release', name), bytes);
-  checksums.push(`${createHash('sha256').update(bytes).digest('hex')}  ${name}`);
+  console.log(checksums.join('\n'));
 }
-await fs.writeFile(`release/SHA256SUMS-${platform}-${arch}.txt`, checksums.join('\n') + '\n');
-await manifest(
-  `${platform}-${arch}`,
-  Object.fromEntries(
-    checksums.map((line) => {
-      const [hash, file] = line.split('  ');
-      return [file, hash];
-    }),
-  ),
-);
-console.log(checksums.join('\n'));

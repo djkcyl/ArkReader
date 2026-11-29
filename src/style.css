@@ -1,3 +1,5 @@
+@import './app/text-selection.css';
+
 /* ArkNative is loaded by StageRenderer after the UI source is ready. */
 * {
   box-sizing: border-box;
@@ -1035,4 +1037,11 @@ article.reader-end .reader-end {
 .choices button:disabled {
   opacity: 1;
   cursor: default;
+}
+#ended-preload {
+  font-size: 0.65em;
+  opacity: 0.7;
+}
+#ended-preload:empty {
+  display: none;
 }

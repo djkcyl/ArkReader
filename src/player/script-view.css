@@ -165,7 +165,6 @@ body.playing #player-panel.script-visible .chapterbar {
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
-  user-select: text;
   position: relative;
   scrollbar-gutter: stable;
 }
@@ -197,6 +196,8 @@ body.playing #player-panel.script-visible .chapterbar {
   outline: none;
 }
 .script-line-content {
+  -webkit-user-select: text;
+  user-select: text;
   display: flex;
   align-items: baseline;
   white-space: pre;

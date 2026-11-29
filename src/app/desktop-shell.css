@@ -264,6 +264,7 @@ body.desktop-app:not([data-desktop-page='library']) #app > footer {
     monospace;
   color: #47636e;
   overflow-wrap: anywhere;
+  -webkit-user-select: all;
   user-select: all;
 }
 .desktop-fineprint {

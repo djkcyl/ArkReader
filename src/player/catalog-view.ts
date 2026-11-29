@@ -333,6 +333,15 @@ export class CatalogView {
   label(id: string): string | undefined {
     return this.data.stories.find((s) => s.id === id)?.label;
   }
+  nextStory(id: string): CatalogStory | undefined {
+    // Use the chapter's authored order, independent of the visible search,
+    // filters or catalog mode. Never continue into an unrelated chapter.
+    const stories = this.groups.find((group) =>
+      group.stories.some((story) => story.id === id),
+    )?.stories;
+    const index = stories?.findIndex((story) => story.id === id) ?? -1;
+    return index >= 0 ? stories?.[index + 1] : undefined;
+  }
   select(id: string): boolean {
     const group = this.groups.find((g) => g.stories.some((row) => row.id === id));
     if (!group) return false;

@@ -98,60 +98,59 @@ if (process.argv.includes('--verify-only')) {
     )
       throw Error('Deployment copy differs: ' + name);
   console.log('Deployment build preserves every verified static asset.');
-  process.exit(0);
-}
-
-const tree = new Map();
-for (const [name, bytes] of files) {
-  let directory = tree;
-  const parts = name.split('/');
-  for (const part of parts.slice(0, -1)) {
-    if (!directory.has(part)) directory.set(part, new Map());
-    directory = directory.get(part);
-    if (!(directory instanceof Map)) throw Error('Conflicting Web archive paths');
+} else {
+  const tree = new Map();
+  for (const [name, bytes] of files) {
+    let directory = tree;
+    const parts = name.split('/');
+    for (const part of parts.slice(0, -1)) {
+      if (!directory.has(part)) directory.set(part, new Map());
+      directory = directory.get(part);
+      if (!(directory instanceof Map)) throw Error('Conflicting Web archive paths');
+    }
+    directory.set(parts.at(-1), run('git', ['hash-object', '-w', '--stdin'], { input: bytes }));
   }
-  directory.set(parts.at(-1), run('git', ['hash-object', '-w', '--stdin'], { input: bytes }));
+  function writeTree(directory) {
+    return run('git', ['mktree'], {
+      input: [...directory]
+        .map(
+          ([name, value]) =>
+            `${value instanceof Map ? '040000 tree' : '100644 blob'} ${value instanceof Map ? writeTree(value) : value}\t${name}\n`,
+        )
+        .join(''),
+    });
+  }
+  const webTree = writeTree(tree);
+  const remote = run('git', ['ls-remote', 'origin', 'refs/heads/web']);
+  const previous = remote ? remote.split(/\s+/)[0] : null;
+  if (previous) run('git', ['fetch', '--no-tags', 'origin', 'refs/heads/web']);
+  if (
+    previous &&
+    run('git', ['rev-parse', `${previous}^{tree}`]) === webTree &&
+    run('git', ['rev-list', '--parents', '-n', '1', previous]).split(/\s+/).length === 1
+  ) {
+    console.log('Web deployment already matches this build.');
+  } else {
+    const commit = run('git', [
+      ...(preview
+        ? []
+        : [
+            '-c',
+            'user.name=github-actions[bot]',
+            '-c',
+            'user.email=41898282+github-actions[bot]@users.noreply.github.com',
+          ]),
+      'commit-tree',
+      webTree,
+      '-m',
+      `${preview ? 'Preview' : 'Deploy'} ArkReader ${version} from ${sourceCommit}`,
+    ]);
+    run('git', [
+      'push',
+      `--force-with-lease=refs/heads/web:${previous ?? ''}`,
+      'origin',
+      `${commit}:refs/heads/web`,
+    ]);
+    console.log(`Published Web deployment ${commit} with one root commit.`);
+  }
 }
-function writeTree(directory) {
-  return run('git', ['mktree'], {
-    input: [...directory]
-      .map(
-        ([name, value]) =>
-          `${value instanceof Map ? '040000 tree' : '100644 blob'} ${value instanceof Map ? writeTree(value) : value}\t${name}\n`,
-      )
-      .join(''),
-  });
-}
-const webTree = writeTree(tree);
-const remote = run('git', ['ls-remote', 'origin', 'refs/heads/web']);
-const previous = remote ? remote.split(/\s+/)[0] : null;
-if (previous) run('git', ['fetch', '--no-tags', 'origin', 'refs/heads/web']);
-if (
-  previous &&
-  run('git', ['rev-parse', `${previous}^{tree}`]) === webTree &&
-  run('git', ['rev-list', '--parents', '-n', '1', previous]).split(/\s+/).length === 1
-) {
-  console.log('Web deployment already matches this build.');
-  process.exit(0);
-}
-const commit = run('git', [
-  ...(preview
-    ? []
-    : [
-        '-c',
-        'user.name=github-actions[bot]',
-        '-c',
-        'user.email=41898282+github-actions[bot]@users.noreply.github.com',
-      ]),
-  'commit-tree',
-  webTree,
-  '-m',
-  `${preview ? 'Preview' : 'Deploy'} ArkReader ${version} from ${sourceCommit}`,
-]);
-run('git', [
-  'push',
-  `--force-with-lease=refs/heads/web:${previous ?? ''}`,
-  'origin',
-  `${commit}:refs/heads/web`,
-]);
-console.log(`Published Web deployment ${commit} with one root commit.`);

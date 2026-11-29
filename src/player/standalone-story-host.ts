@@ -5,18 +5,17 @@ interface SignalReceiver {
   receiveHostSignal(command: 'tutorial' | 'gotopage', signal: string): boolean;
 }
 
-/** The archive's host: HOME means its library, and battles are explicit
- * narrative boundaries acknowledged by the reader, never simulated gameplay. */
+/** The archive acknowledges HOME without leaving the completion/continue UI.
+ * Battle waits are acknowledged
+ * automatically by the replay/restore loop; gameplay is never simulated. */
 export class StandaloneStoryHost implements StoryHostPort {
   battle: { stageId: string; isPractice: boolean } | null = null;
-  homeRequested = false;
   private closed = false;
   startBattle(request: { stageId: string; isPractice: boolean }): void {
     if (!this.closed) this.battle = { ...request };
   }
   gotoPage(request: Parameters<StoryHostPort['gotoPage']>[0]): boolean {
     if (this.closed || request.destination !== 'HOME') return false;
-    this.homeRequested = true;
     return true;
   }
   canContinueBattle(player: SignalReceiver): boolean {
@@ -37,6 +36,5 @@ export class StandaloneStoryHost implements StoryHostPort {
   dispose(): void {
     this.closed = true;
     this.battle = null;
-    this.homeRequested = false;
   }
 }

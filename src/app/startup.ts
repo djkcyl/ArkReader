@@ -9,6 +9,7 @@ import { preloadStartupMusic, clearStartupMusic } from './home-music-boot';
 import { mountMobilePlatform } from './mobile';
 import { isMobile, isWeb } from './platform';
 import './mobile.css';
+import './text-selection.css';
 
 mountMobilePlatform();
 mountResourceSource(document.querySelector('.startup-loading')!);

@@ -93,10 +93,30 @@ export class StageRenderer {
   particleFrames = 0;
   particleDrawCalls = 0;
   stickerFrames = 0;
-  constructor(readonly canvas: HTMLCanvasElement) {
+  constructor(public canvas: HTMLCanvasElement) {
     canvas.width = NATIVE.width;
     canvas.height = NATIVE.height;
     this.context = this.output = canvas.getContext('2d', { alpha: false })!;
+  }
+  attach(canvas: HTMLCanvasElement): void {
+    if (this.canvas === canvas) return;
+    this.canvas.width = this.canvas.height = 1;
+    this.canvas = canvas;
+    canvas.width = NATIVE.width;
+    canvas.height = NATIVE.height;
+    this.context = this.output = canvas.getContext('2d', { alpha: false })!;
+  }
+  /** A new execution of this same pack keeps decoded assets and GPU programs,
+   * but must not inherit the Reader's previous transitions or movie surface. */
+  resetPlayback(): void {
+    this.readerScene = null;
+    this.readerMovieCanvas?.remove();
+    this.readerMovieCanvas = null;
+    this.context = this.output;
+    this.renderTime = 0;
+    this.drawingFocus = false;
+    this.dialogLayouts = [];
+    this.stickerLayouts.clear();
   }
   async load(
     pack: Pack,
@@ -1288,5 +1308,6 @@ export class StageRenderer {
     this.images.clear();
     this.shades.clear();
     this.materials.clear();
+    this.canvas.width = this.canvas.height = 1;
   }
 }

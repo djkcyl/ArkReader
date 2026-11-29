@@ -6,7 +6,8 @@ import { StoryVideo } from './player/video';
 import './style.css';
 import './player/normal-toolbar.css';
 import './player/native-selectable.css';
-import { StoryPlayer, type Pack } from './player/runtime';
+import { StoryPlayer } from './player/runtime';
+import { PlaybackResources } from './player/playback-resources';
 import { StoryAudio } from './player/audio';
 import { StageRenderer } from './player/renderer';
 import { CatalogView, type CatalogData } from './player/catalog-view';
@@ -24,19 +25,16 @@ import { NativeNavigation } from './player/native-navigation';
 import { StoryBackInput } from './player/story-back-input';
 import { topNativeDialog } from './player/native-dialogs';
 import { StandaloneStoryHost } from './player/standalone-story-host';
-import { unsupportedStandaloneHostCommands } from './core/story-host-requirements';
-import { parseScript } from './core/parser';
 import { StageFullscreen } from './player/stage-fullscreen';
-import { fitStageDialog, stagePoint } from './player/stage-geometry';
+import { stagePoint } from './player/stage-geometry';
 import { FloatingProgress } from './player/floating-progress';
-import { requirePackResources } from './core/pack-resources';
 import './player/page-frame.css';
 import { desktop, isNative, isMobile, isWeb, setDesktopPlaying } from './app/platform';
 import { mountMobilePlatform } from './app/mobile';
 import { mountDesktopShell } from './app/desktop-shell';
 import { ResumePrompt } from './app/resume-prompt';
-import { prepareRemoteOperation } from './app/resource-api';
 import { LoadingView } from './app/loading-view';
+import { loadingProgress } from './app/loading-progress';
 import { ReadingShelf } from './app/reading-shelf';
 import './app/library-layout.css';
 import './app/reading-progress.css';
@@ -49,7 +47,7 @@ import { setControlLabel } from './player/control-label';
 import { prtsCursor } from './app/prts-cursor';
 import { InterfaceAudio, mountInterfaceSounds } from './app/interface-audio';
 import { StoryCacheView } from './app/story-cache-view';
-import { inspectScript, ScriptCompatibilityError } from './core/script-compatibility';
+import { ScriptCompatibilityError } from './core/script-compatibility';
 import { restorePosition, RestoringVideo, type PlaybackTarget } from './player/restore-position';
 import { RestoringAudio } from './player/restoring-audio';
 import { adoptStartupMusic } from './app/home-music-boot';
@@ -110,6 +108,12 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = /* HTML */ `${applic
         </div>
       </div>
       <div class="playback-surface" id="playback-surface">
+        <div id="seek-overlay" hidden>
+          <div>
+            <p id="seek-message" role="status"></p>
+            <button id="seek-cancel">返回剧情库</button>
+          </div>
+        </div>
         <div class="playback-frame">
           <div class="stage" id="stage">
             <div class="viewport">
@@ -132,7 +136,8 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = /* HTML */ `${applic
                 <div class="eyebrow">STORY COMPLETE</div>
                 <h2>本段剧情结束</h2>
                 <p id="ended-title">播放完毕</p>
-                <button id="restart" class="primary">重新播放</button
+                <p id="ended-preload"></p>
+                <button id="end-continue" class="primary">播放下一段</button
                 ><button id="library">选择其他剧情</button>
               </div>
               <div id="error" class="overlay" hidden role="alert">
@@ -253,19 +258,36 @@ let player: StoryPlayer | undefined,
   renderer: StageRenderer | undefined;
 let sharedGesturePending = false;
 let storyHost: StandaloneStoryHost | undefined;
+let activeResources: PlaybackResources | undefined;
+let nextResources: PlaybackResources | undefined;
+
+function discardNext(): void {
+  const previous = nextResources;
+  nextResources = undefined;
+  void previous?.dispose();
+}
+function preloadNext(story: string): void {
+  discardNext();
+  const next = catalogView.nextStory(story);
+  if (!next) return;
+  let resources: PlaybackResources;
+  try {
+    resources = new PlaybackResources(next.id);
+  } catch (error) {
+    console.warn('下一段暂未预载', error);
+    return;
+  }
+  nextResources = resources;
+  void resources.task.catch(() => {
+    if (nextResources === resources) nextResources = undefined;
+  });
+}
 audioLevels.subscribe((channel, value) => {
   if (channel !== 'player') return;
   $<HTMLInputElement>('volume').value = String(value);
   volumeSlider?.sync();
   audio?.setVolume(value / 100);
 });
-const hostBoundary = document.createElement('dialog');
-hostBoundary.id = 'story-host-boundary';
-hostBoundary.setAttribute('aria-labelledby', 'host-boundary-title');
-hostBoundary.innerHTML =
-  '<h2 id="host-boundary-title">即将进入战斗</h2><p>战斗部分不在回放中，继续阅读后续剧情。</p><button id="host-continue" class="primary">继续剧情</button><button id="host-leave">返回剧情库</button>';
-document.querySelector('main')!.append(hostBoundary);
-hostBoundary.addEventListener('cancel', (event) => event.preventDefault());
 $('error-library').onclick = () => returnToLibrary();
 $('error-retry').onclick = () => void start();
 async function prepareNativeWidgets(signal: AbortSignal) {
@@ -278,12 +300,12 @@ async function prepareNativeWidgets(signal: AbortSignal) {
   pauseContent.append($('paused').querySelector('h2')!);
   new NativePrompt($('paused'), profile.dialogs.ok, pauseContent, $<HTMLButtonElement>('resume'));
   const endContent = document.createElement('div');
-  endContent.append($('ended').querySelector('h2')!, $('ended-title'));
+  endContent.append($('ended').querySelector('h2')!, $('ended-title'), $('ended-preload'));
   new NativePrompt(
     $('ended'),
     profile.dialogs.judge,
     endContent,
-    $<HTMLButtonElement>('restart'),
+    $<HTMLButtonElement>('end-continue'),
     $<HTMLButtonElement>('library'),
   );
   const errorContent = document.createElement('div');
@@ -295,32 +317,7 @@ async function prepareNativeWidgets(signal: AbortSignal) {
     $<HTMLButtonElement>('error-retry'),
     $<HTMLButtonElement>('error-library'),
   );
-  const hostContent = document.createElement('div');
-  hostContent.append($('host-boundary-title'), hostBoundary.querySelector('p')!);
-  new NativePrompt(
-    hostBoundary,
-    profile.dialogs.judge,
-    hostContent,
-    $<HTMLButtonElement>('host-continue'),
-    $<HTMLButtonElement>('host-leave'),
-  );
-  const fit = () => {
-    fitStageDialog(hostBoundary, $('stage'));
-  };
-  new ResizeObserver(fit).observe($('stage'));
-  window.addEventListener('resize', fit);
-  window.addEventListener('playback-screen-mode', fit);
-  window.addEventListener('scroll', fit, { passive: true });
-  fit();
 }
-$('host-continue').onclick = () => {
-  if (!player || !storyHost?.continueBattle(player)) return;
-  hostBoundary.close();
-  player.tick(0);
-  if (player.atEnd) player.advance();
-  sync();
-};
-$('host-leave').onclick = () => returnToLibrary();
 let lastFrame = 0,
   hiddenUI = false,
   normalAutoBeforeHide = false;
@@ -457,12 +454,13 @@ const keyboardQuick = new KeyboardQuickPlay(
 let pressPointer: number | null = null,
   suppressPointerClickUntil = 0;
 
-function releasePlayback(): Promise<void> {
+function releasePlayback(keep?: PlaybackResources): Promise<void> {
   sharedGesturePending = false;
   scriptView.clear();
+  historyView?.clear();
+  readerView.clear();
   saveReadingProgress();
   readingShelf.flush();
-  hostBoundary.close();
   storyHost?.dispose();
   storyHost = undefined;
   nativeNavigation.clear();
@@ -474,18 +472,22 @@ function releasePlayback(): Promise<void> {
   renderChoices($('choices'), [], () => {});
   const oldAudio = audio;
   player?.dispose();
-  renderer?.dispose();
+  const retained = !!keep && activeResources === keep;
+  const releasing = retained ? undefined : activeResources?.dispose();
+  if (retained) keep.renderer.resetPlayback();
+  else activeResources = undefined;
   player = undefined;
   renderer = undefined;
   audio = undefined;
-  return oldAudio?.close() ?? Promise.resolve();
+  return retained ? Promise.resolve() : (releasing ?? oldAudio?.close() ?? Promise.resolve());
 }
 
-function prepareStory(story: string, signal: AbortSignal): Promise<Pack> {
-  return prepareRemoteOperation<Pack>('/api/prepare', { story }, signal, (state) =>
-    loadingView.update(state),
-  );
+function clearSeeking(): void {
+  $('seek-overlay').hidden = true;
+  $('stage').inert = false;
+  $('playback-surface').removeAttribute('aria-busy');
 }
+$('seek-cancel').onclick = () => returnToLibrary();
 
 async function requestPlayback(automatic = false): Promise<void> {
   if (loading || pendingPlayback) return;
@@ -573,37 +575,54 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     return;
   }
   const native = catalogView.nativeMode;
+  const retained =
+    activeResources?.story === story &&
+    activeResources.ready &&
+    !activeResources.controller.signal.aborted
+      ? activeResources
+      : undefined;
+  const prepared = !retained && nextResources?.story === story ? nextResources : undefined;
+  if (prepared) nextResources = undefined;
+  else if (!retained) discardNext();
+  const resources = retained ?? prepared ?? new PlaybackResources(story);
   stageFullscreen.prepareMobile();
   const keepFullscreen =
-    !!target &&
-    !!player &&
-    stageFullscreen.active &&
-    typeof loadingView.root.showPopover === 'function';
-  loadingView.show(catalogView.label(story) ?? '准备剧情', returnToLibrary, {
-    fullscreen: keepFullscreen,
-    native,
-  });
-  const catalogIdle = catalogView.suspendForPlayback();
+    !!player && stageFullscreen.active && typeof loadingView.root.showPopover === 'function';
+  if (!resources.ready) {
+    loadingView.show(catalogView.label(story) ?? '准备剧情', returnToLibrary, {
+      fullscreen: keepFullscreen,
+      native,
+    });
+    resources.progress = (state) => loadingView.update(state);
+    if (resources.state) loadingView.update(resources.state);
+  }
+  let seekTimer: ReturnType<typeof setTimeout> | undefined;
+  if (retained) {
+    $('stage').inert = true;
+    $('playback-surface').setAttribute('aria-busy', 'true');
+    $('seek-message').textContent = '正在恢复剧情位置…';
+    seekTimer = setTimeout(() => {
+      if (loading === request) $('seek-overlay').hidden = false;
+    }, 180);
+  }
+  const catalogIdle = retained ? Promise.resolve() : catalogView.suspendForPlayback();
   $('start').setAttribute('disabled', '');
-  $('restart').setAttribute('disabled', '');
+  $('end-continue').setAttribute('disabled', '');
   let newAudio: StoryAudio | undefined,
     newRenderer: StageRenderer | undefined,
     newPlayer: StoryPlayer | undefined;
   let waitForGesture = false;
   let newHost: StandaloneStoryHost | undefined;
-  const preload = new AbortController();
   const cancelResources = () => {
-    preload.abort(signal.reason);
-    newRenderer?.dispose();
-    void newAudio?.close();
+    void resources.dispose();
   };
   try {
     // The loading surface belongs to the application frame. Leave either
     // fullscreen mode before replaying so it cannot sit behind the stage.
     if (!keepFullscreen && !isMobile) await stageFullscreen.exit();
     signal.throwIfAborted();
-    const releasing = releasePlayback();
-    newAudio = new StoryAudio();
+    const releasing = releasePlayback(retained);
+    newAudio = resources.audio;
     waitForGesture =
       automatic &&
       isWeb &&
@@ -617,16 +636,9 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
       waitForGesture ? Promise.resolve() : newAudio.unlock(),
     ]);
     signal.throwIfAborted();
-    const pack = await prepareStory(story, signal);
+    const pack = await resources.task;
     signal.throwIfAborted();
     readingShelf.scriptSource(story, pack);
-    const compatibility = inspectScript(pack.script, pack.variables);
-    if (compatibility.status === 'unsupported')
-      throw new ScriptCompatibilityError({
-        ...compatibility,
-        resourceVersion: pack.version,
-        clientVersion: pack.clientVersion,
-      });
     loadingView.update({
       phase: 'decode',
       message: '加载播放界面…',
@@ -634,7 +646,7 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
       done: 0,
       total: 0,
     });
-    await prepareNativeWidgets(signal);
+    if (!retained) await prepareNativeWidgets(signal);
     // Built-in graphics are downloaded/extracted by profile on a cold library.
     // Construct image-bearing panels only after that request has succeeded.
     historyView ??= new HistoryView(
@@ -645,63 +657,8 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
       jumpToReview,
     );
     quickPanel ??= new QuickPanel($('quick-play'), selectQuickSpeed);
-    requirePackResources(pack);
-    const external = unsupportedStandaloneHostCommands(parseScript(pack.script, pack.variables));
-    if (external.length)
-      throw new Error(
-        `此剧情需要播放器之外的场景或信号：${external.map((c) => `${c.name}（第 ${c.line} 行）`).join('、')}`,
-      );
-    newRenderer = new StageRenderer($<HTMLCanvasElement>('canvas'));
-    if (newRenderer.desktopGraphics) {
-      try {
-        newRenderer.highResolutionRT = localStorage.getItem('arkreader.highResRT') !== '0';
-      } catch {
-        /* Use the desktop high preset. */
-      }
-    }
-    let audioDone = 0,
-      rendererDone = 0,
-      rendererTotal = 1,
-      decodeResource = '';
-    const audioTotal = Object.values(pack.assets).filter(
-      (a) => a.kind === 'audio' || (a.kind === 'video' && a.audio),
-    ).length;
-    const decodeProgress = () =>
-      loadingView.update({
-        phase: 'decode',
-        message: rendererDone === rendererTotal ? '加载与解码声音…' : '加载与解码画面、声音…',
-        resource: decodeResource,
-        done: audioDone + rendererDone,
-        total: audioTotal + rendererTotal,
-      });
-    decodeProgress();
-    const loads = await Promise.allSettled(
-      [
-        newRenderer
-          .load(pack, preload.signal, (done, total, resource) => {
-            rendererDone = done;
-            rendererTotal = total;
-            decodeResource = resource;
-            decodeProgress();
-          })
-          .then(() => {
-            rendererDone = rendererTotal;
-            decodeProgress();
-          }),
-        newAudio.load(pack, preload.signal, (done, _total, resource) => {
-          audioDone = done;
-          decodeResource = resource;
-          decodeProgress();
-        }),
-      ].map((task) =>
-        task.catch((error) => {
-          preload.abort(error);
-          throw error;
-        }),
-      ),
-    );
-    signal.throwIfAborted();
-    for (const result of loads) if (result.status === 'rejected') throw result.reason;
+    newRenderer = resources.renderer;
+    newRenderer.attach($<HTMLCanvasElement>('canvas'));
     let savedSpeed = 0;
     try {
       savedSpeed = Number(localStorage.getItem('arkreader.buttonAutoSpeed'));
@@ -776,7 +733,9 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     locationUrl.searchParams.set('story', story);
     history.replaceState(null, '', locationUrl);
     $('chapter-title').textContent = title;
-    $('ended-title').textContent = title + ' · 播放完毕';
+    const next = catalogView.nextStory(story);
+    $('ended-title').textContent = next ? `下一段：${next.label}` : `${title} · 播放完毕`;
+    setControlLabel($('end-continue'), next ? '播放下一段' : '重新播放');
     $('story-note').textContent = '点击画面或按空格推进 · 按住 Ctrl 32× 快进';
     $('intro').hidden = true;
     $('player-panel').hidden = false;
@@ -806,21 +765,28 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
         newPlayer,
         target,
         signal,
-        (fraction) =>
-          loadingView.update({
-            phase: 'seek',
-            message:
-              target.commandIndex !== undefined
-                ? `正在跳转到第 ${newPlayer!.scheduler.commands[target.commandIndex].line} 行…`
-                : target.review
-                  ? '正在跳转到所选台词…'
-                  : target.percent === undefined
-                    ? '正在恢复上次观看位置…'
-                    : `正在快进至 ${target.percent}%…`,
-            done: Math.floor(fraction * 100),
-            total: 100,
-          }),
-        () => newRenderer!.draw(newPlayer!),
+        (fraction) => {
+          const message =
+            target.commandIndex !== undefined
+              ? `正在跳转到第 ${newPlayer!.scheduler.commands[target.commandIndex].line} 行…`
+              : target.review
+                ? '正在跳转到所选台词…'
+                : target.percent === undefined
+                  ? '正在恢复上次观看位置…'
+                  : `正在快进至 ${target.percent}%…`;
+          if (retained) $('seek-message').textContent = `${message} ${Math.floor(fraction * 100)}%`;
+          else
+            loadingView.update({
+              phase: 'seek',
+              message,
+              done: Math.floor(fraction * 100),
+              total: 100,
+            });
+        },
+        () => {
+          if (!retained) newRenderer!.draw(newPlayer!);
+        },
+        () => newHost!.continueBattle(newPlayer!),
       );
       signal.throwIfAborted();
       restoringVideo.restoring = false;
@@ -835,8 +801,11 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     audio = newAudio;
     renderer = newRenderer;
     storyHost = newHost;
+    activeResources = resources;
+    resources.progress = undefined;
     if (isMobile) stageFullscreen.enterMobile();
     else if (native && !stageFullscreen.active) await stageFullscreen.toggleWindow();
+    signal.throwIfAborted();
     newHost = undefined;
     loadingView.update({ phase: 'started', message: '准备完成', done: 1, total: 1 });
     loadingView.close();
@@ -846,6 +815,8 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     newPlayer = undefined;
     newAudio = undefined;
     newRenderer = undefined;
+    if (!retained) preloadNext(story);
+    clearSeeking();
     $<HTMLCanvasElement>('canvas').focus();
     // Local-only inspection surface for deterministic browser integration tests.
     (window as unknown as { arkreader: unknown }).arkreader = {
@@ -865,6 +836,11 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     if (isMobile) await stageFullscreen.exit();
     const canvas = $<HTMLCanvasElement>('canvas');
     canvas.width = canvas.height = 1;
+    if (loadingView.root.hidden)
+      loadingView.show(catalogView.label(story) ?? '准备剧情', returnToLibrary, {
+        native,
+        fullscreen: stageFullscreen.active,
+      });
     if (error instanceof ScriptCompatibilityError) loadingView.incompatible(error.report);
     else loadingView.fail(error, () => void start(target));
     if (!$('player-panel').hidden) {
@@ -872,16 +848,17 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
       $('playback-error-message').textContent = String(error);
     }
   } finally {
+    clearTimeout(seekTimer);
     signal.removeEventListener('abort', cancelResources);
     newHost?.dispose();
     newPlayer?.dispose();
-    newRenderer?.dispose();
-    await newAudio?.close();
+    if (activeResources !== resources) await resources.dispose();
     if (loading === request) {
+      clearSeeking();
       loading = undefined;
       setDesktopPlaying(!!player);
       $('start').removeAttribute('disabled');
-      $('restart').removeAttribute('disabled');
+      $('end-continue').removeAttribute('disabled');
     }
   }
 }
@@ -891,25 +868,18 @@ function saveReadingProgress(): void {
 }
 function sync(): void {
   if (!player) return;
+  // A standalone replay has no battle scene. Acknowledge only its supported
+  // battle_start wait, then run the remaining script without a second prompt.
+  if (!player.paused && storyHost?.continueBattle(player)) {
+    player.tick(0);
+    if (player.atEnd) player.advance();
+  }
   scriptView.update(player);
   saveReadingProgress();
   if (!scrubbing) {
     $<HTMLInputElement>('playback-seek').value = String(player.playbackPercent);
     syncApplicationControl($('playback-seek'));
     $('playback-percent').textContent = `${player.playbackPercent}%`;
-  }
-  if (storyHost?.homeRequested && (player.atEnd || player.finished)) {
-    // The native HOME route leaves AVG. Only the archive's home is available
-    // here; keep its real command/trace visible to the route event before release.
-    $('stage').dispatchEvent(
-      new CustomEvent('story-host-home', { detail: { id: player.pack.id, trace: player.trace } }),
-    );
-    returnToLibrary();
-    return;
-  }
-  if (storyHost?.canContinueBattle(player) && !hostBoundary.open) {
-    cancelGesture();
-    hostBoundary.showModal();
   }
   if ($('stage').classList.contains('reader-active') !== player.readerVisible)
     readerSelectable.reset();
@@ -947,6 +917,15 @@ function sync(): void {
     videoNeedsGesture ? '播放影片' : sharedGesturePending ? '开始阅读' : '继续播放',
   );
   $('ended').hidden = !player.finished;
+  if (player.finished) {
+    const state = nextResources?.state;
+    const text = nextResources?.ready
+      ? '下一段已预载，可直接续播'
+      : state
+        ? `正在预载下一段 · ${Math.floor(loadingProgress(0, state) * 100)}%`
+        : '';
+    if ($('ended-preload').textContent !== text) $('ended-preload').textContent = text;
+  }
   // Native AVGAutoButton only animates in BUTTON mode; QUICK displays OFF.
   const isAuto = player.readerMode ? player.readerPlayback.auto : player.auto && !player.quickPlay;
   readerToolbar.update(player.readerVisible, isAuto, player.readerPlayback.speed);
@@ -1019,7 +998,11 @@ function frame(now: number): void {
 }
 requestAnimationFrame(frame);
 $('start').onclick = () => void requestPlayback();
-$('restart').onclick = () => void start();
+$('end-continue').onclick = () => {
+  if (!player?.finished || loading) return;
+  const next = catalogView.nextStory(player.pack.id);
+  if (catalogView.selectForPlayback(next?.id ?? player.pack.id)) void start();
+};
 let scrubbing = false;
 const playbackSeek = $<HTMLInputElement>('playback-seek');
 playbackSeek.oninput = () => {
@@ -1042,6 +1025,8 @@ function returnToLibrary(): void {
   locationUrl.searchParams.delete('story');
   history.replaceState(null, '', locationUrl);
   loadingView.close();
+  clearSeeking();
+  discardNext();
   void stageFullscreen.exit();
   loading?.abort();
   loading = undefined;
@@ -1049,7 +1034,7 @@ function returnToLibrary(): void {
   const canvas = $<HTMLCanvasElement>('canvas');
   canvas.width = canvas.height = 1;
   $('start').removeAttribute('disabled');
-  $('restart').removeAttribute('disabled');
+  $('end-continue').removeAttribute('disabled');
   document.body.classList.remove('playing');
   $('player-panel').hidden = true;
   $('intro').hidden = false;

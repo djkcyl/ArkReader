@@ -42,6 +42,7 @@ export async function restorePosition(
   signal: AbortSignal,
   onProgress: (fraction: number) => void,
   draw: () => void,
+  continueHost: () => boolean = () => false,
 ): Promise<string> {
   const saved = target.position,
     exact = target.percent === undefined && target.commandIndex === undefined;
@@ -130,6 +131,9 @@ export async function restorePosition(
           actionIndex++;
           continue;
         }
+        // Recorded signals above take precedence for existing bookmarks. New
+        // seeks can also pass the archive's automatic battle boundary.
+        if (continueHost()) continue;
         if (player.choices.length || player.hostCommands.waiting) {
           if (exact) throw Error('此位置缺少分支记录，请从头播放。');
           return finish(
