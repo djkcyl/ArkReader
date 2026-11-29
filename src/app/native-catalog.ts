@@ -2213,13 +2213,6 @@ export class NativeCatalogView {
         () => this.openStories(set.group, set.id),
       ),
     );
-    if (set.kind === 1) {
-      right.append(
-        this.authoredButton(DETAIL, `${prefix}/button_story`, '', '查阅剧情', () =>
-          this.openStories(set.group, set.id),
-        ),
-      );
-    }
     if (this.data!.galleries[set.id]?.length) {
       const entry = 'content/layer_content/panel_left/panel_gallery_entry/variant_open';
       left.append(
