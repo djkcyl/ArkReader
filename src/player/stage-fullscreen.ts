@@ -32,10 +32,12 @@ export class StageFullscreen {
     });
     document.addEventListener('fullscreenchange', () => this.sync());
     window.addEventListener('arkreader-mobile-screen', () => this.sync());
+    window.addEventListener('arkreader-mobile-viewport', () => this.sync());
     window.addEventListener('resize', () => this.sync(), { passive: true });
     window.visualViewport?.addEventListener('resize', () => this.sync(), { passive: true });
     window.visualViewport?.addEventListener('scroll', () => this.sync(), { passive: true });
     screen.orientation?.addEventListener('change', () => this.sync());
+    new ResizeObserver(() => this.sync()).observe(this.surface.querySelector('.stage')!);
     document.body.classList.toggle('web-system-fullscreen', isWeb && isMobile && this.supported());
     this.sync();
   }
@@ -80,6 +82,7 @@ export class StageFullscreen {
     this.surface.style.setProperty('--stage-screen-height', `${height}px`);
     this.surface.style.setProperty('--stage-screen-left', `${viewport?.offsetLeft ?? 0}px`);
     this.surface.style.setProperty('--stage-screen-top', `${viewport?.offsetTop ?? 0}px`);
+    this.fitControls(rotated);
     const filled = this.surface.classList.contains('window-filled');
     setControlLabel(this.button, full ? '退出全屏' : '系统全屏');
     this.button.setAttribute('aria-pressed', String(full));
@@ -94,6 +97,33 @@ export class StageFullscreen {
       this.layout = layout;
       this.surface.dispatchEvent(new Event('playback-screen-mode', { bubbles: true }));
     }
+  }
+  private fitControls(rotated: boolean): void {
+    const stage = this.surface.querySelector<HTMLElement>('.stage')!,
+      style = getComputedStyle(document.body),
+      frame = this.surface.getBoundingClientRect(),
+      picture = stage.getBoundingClientRect(),
+      edges = ['top', 'right', 'bottom', 'left'] as const;
+    const safe = edges.map((edge) =>
+      isMobile && this.mobilePlaying
+        ? Math.max(0, parseFloat(style.getPropertyValue(`--safe-${edge}`)) || 0)
+        : 0,
+    );
+    const gaps = [
+      picture.top - frame.top,
+      frame.right - picture.right,
+      frame.bottom - picture.bottom,
+      picture.left - frame.left,
+    ];
+    edges.forEach((edge, index) => {
+      const physical = rotated ? (index + 1) % 4 : index;
+      this.surface.style.setProperty(`--screen-safe-${edge}`, `${safe[physical]}px`);
+      const inset =
+        picture.width && picture.height
+          ? Math.max(0, safe[physical] - Math.max(0, gaps[physical]))
+          : 0;
+      stage.style.setProperty(`--stage-safe-${edge}`, `${inset}px`);
+    });
   }
   private async requestSystem(): Promise<void> {
     if (this.pending) return;

@@ -32,10 +32,7 @@ body.window-filled {
   flex-direction: column;
   overflow: hidden;
   background: #080e12;
-  padding: var(--safe-top, env(safe-area-inset-top, 0px))
-    var(--safe-right, env(safe-area-inset-right, 0px))
-    var(--safe-bottom, env(safe-area-inset-bottom, 0px))
-    var(--safe-left, env(safe-area-inset-left, 0px));
+  padding: 0;
 }
 .playback-surface.window-filled {
   position: fixed;
@@ -50,9 +47,23 @@ body.window-filled {
   height: var(--stage-screen-width);
   transform-origin: 0 0;
   transform: rotate(90deg);
-  padding: var(--safe-right, env(safe-area-inset-right, 0px))
-    var(--safe-bottom, env(safe-area-inset-bottom, 0px))
-    var(--safe-left, env(safe-area-inset-left, 0px)) var(--safe-top, env(safe-area-inset-top, 0px));
+}
+/* The picture stays centered in the whole screen. Only interactive controls
+   move when a cutout actually overlaps the authored stage. */
+body.mobile-app .playback-surface:is(:fullscreen, .window-filled) .controls button {
+  margin-top: var(--stage-safe-top, 0px);
+}
+body.mobile-app
+  .playback-surface:is(:fullscreen, .window-filled)
+  .controls
+  :is(#settings, #reader-mode, #log, #hide) {
+  margin-left: var(--stage-safe-left, 0px);
+}
+body.mobile-app
+  .playback-surface:is(:fullscreen, .window-filled)
+  .controls
+  :is(#skip, #auto, #auto-speed) {
+  margin-left: calc(0px - var(--stage-safe-right, 0px));
 }
 .playback-surface.window-filled.script-open[data-stage-rotated='true'] {
   --script-height: clamp(100px, calc(var(--stage-screen-width) * 0.28), 180px);
@@ -178,8 +189,9 @@ body.window-filled {
   min-height: 0;
   margin: 0;
   border: 0;
-  padding: 20px max(16px, env(safe-area-inset-right, 0px))
-    max(10px, env(safe-area-inset-bottom, 0px));
+  padding: 20px max(16px, var(--screen-safe-right, env(safe-area-inset-right, 0px)))
+    max(10px, var(--screen-safe-bottom, env(safe-area-inset-bottom, 0px)))
+    max(16px, var(--screen-safe-left, env(safe-area-inset-left, 0px)));
   background: linear-gradient(transparent, #080e12e8);
   opacity: 0;
   pointer-events: none;

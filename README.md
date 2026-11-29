@@ -13,16 +13,16 @@
 
 ## 下载
 
-当前正式版 **1.3.0**。更新说明见 [Releases](https://github.com/djkcyl/ArkReader/releases/latest)。
+当前正式版 **1.3.1**。更新说明见 [Releases](https://github.com/djkcyl/ArkReader/releases/latest)。
 
 | 平台            | 架构               | 安装版                                                                                                                                                                                                                       | 免安装版                                                                                                          |
 | --------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Windows 10 / 11 | x64                | [EXE 安装器](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/ArkReader-1.3.0-windows-x64-setup.exe)                                                                                                             | [便携 ZIP](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/ArkReader-1.3.0-windows-x64-portable.zip) |
-| macOS 12+       | Apple Silicon      | [DMG](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/ArkReader-1.3.0-macos-arm64.dmg)                                                                                                                          | [应用 ZIP](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/ArkReader-1.3.0-macos-arm64-app.zip)      |
-| Linux           | x64                | [DEB](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/ArkReader-1.3.0-linux-x64.deb)                                                                                                                            | [AppImage](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/ArkReader-1.3.0-linux-x64.AppImage)       |
-| Android 7+      | ARM64 / 通用多架构 | [ARM64 APK](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/ArkReader-1.3.0-android-arm64.apk) · [通用 APK](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/ArkReader-1.3.0-android-universal.apk) | —                                                                                                                 |
+| Windows 10 / 11 | x64                | [EXE 安装器](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/ArkReader-1.3.1-windows-x64-setup.exe)                                                                                                             | [便携 ZIP](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/ArkReader-1.3.1-windows-x64-portable.zip) |
+| macOS 12+       | Apple Silicon      | [DMG](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/ArkReader-1.3.1-macos-arm64.dmg)                                                                                                                          | [应用 ZIP](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/ArkReader-1.3.1-macos-arm64-app.zip)      |
+| Linux           | x64                | [DEB](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/ArkReader-1.3.1-linux-x64.deb)                                                                                                                            | [AppImage](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/ArkReader-1.3.1-linux-x64.AppImage)       |
+| Android 7+      | ARM64 / 通用多架构 | [ARM64 APK](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/ArkReader-1.3.1-android-arm64.apk) · [通用 APK](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/ArkReader-1.3.1-android-universal.apk) | —                                                                                                                 |
 
-[Web 静态 ZIP](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/ArkReader-1.3.0-web.zip) · [SHA-256 校验清单](https://github.com/djkcyl/ArkReader/releases/download/v1.3.0/SHA256SUMS.txt) · [历史版本](https://github.com/djkcyl/ArkReader/releases)
+[Web 静态 ZIP](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/ArkReader-1.3.1-web.zip) · [SHA-256 校验清单](https://github.com/djkcyl/ArkReader/releases/download/v1.3.1/SHA256SUMS.txt) · [历史版本](https://github.com/djkcyl/ArkReader/releases)
 
 Windows 使用系统 WebView2；macOS 应用尚未公证，首次打开可能需要在系统设置中允许运行。Linux DEB 使用 WebKitGTK 4.1。暂不提供 Intel Mac 和 iOS 版本。
 
@@ -32,7 +32,7 @@ Windows 使用系统 WebView2；macOS 应用尚未公证，首次打开可能需
 2. 首次启动会自动下载索引、界面、封面等公共资源，完成后进入剧情库。
 3. 选择剧情后播放。资源按需下载；离线使用前，可以先缓存所需剧情。
 
-更新程序会保留资料库、设置和阅读记录。Android 请覆盖安装，卸载或清除应用数据会删除本地数据。
+程序启动后会在后台检查更新，也可在“应用”页手动检查并前往下载新版。更新程序会保留资料库、设置和阅读记录。Android 请覆盖安装，卸载或清除应用数据会删除本地数据。
 
 ## 功能
 
@@ -67,7 +67,7 @@ Windows 使用系统 WebView2；macOS 应用尚未公证，首次打开可能需
 
 ### Android
 
-提供 ARM64 专用 APK 和通用 APK，通用版包含 ARM64、ARMv7、x86、x86_64。支持触屏长按快进与系统返回，原版模式和播放器横向铺满屏幕；普通目录保留手机导航。
+提供 ARM64 专用 APK 和通用 APK，通用版包含 ARM64、ARMv7、x86、x86_64。支持触屏长按快进与系统返回，原版模式横向铺满屏幕，播放器按整屏居中适配；普通目录保留手机导航。
 
 <p align="center">
   <img src="docs/images/android.png" width="360" alt="Android 剧情库" />

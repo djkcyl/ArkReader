@@ -1,0 +1,54 @@
+.app-update-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.app-update-card small {
+  color: #687e89;
+}
+.app-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.app-update-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  background: #d5e5e9;
+  color: #284a58;
+  flex: none;
+  --ark-control-height: 32px;
+  --ark-control-font: 12px;
+}
+.app-update-banner > span {
+  flex: 1;
+}
+.desktop-rail button[data-app-update]::after {
+  content: '';
+  position: absolute;
+  right: 10px;
+  top: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #00abe1;
+}
+@media (max-width: 700px) {
+  .app-update-card {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .app-update-banner {
+    flex-wrap: wrap;
+  }
+  .app-update-banner > span {
+    flex-basis: 100%;
+  }
+}

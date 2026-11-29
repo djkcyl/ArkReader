@@ -57,7 +57,7 @@ export class DownloadPage {
       <progress max="1" value="0" aria-label="下载总进度"></progress>
       <div class="client-download-footer"><span data-download-detail></span><div class="client-download-actions">
       <button type="button" data-download-cancel>取消下载</button><button type="button" data-download-retry hidden>重新下载</button>
-      <a data-download-save download hidden>保存文件 ↓</a></div></div>`;
+      <a data-download-save download hidden>未开始保存？点此保存</a></div></div>`;
     this.root.querySelector('.download-grid')!.before(transfer);
     for (const link of this.root.querySelectorAll<HTMLAnchorElement>('.download-actions a')) {
       const name = new URL(link.href).pathname.split('/').at(-1)!;
@@ -83,7 +83,7 @@ export class DownloadPage {
         idle: '',
         preparing: '正在准备下载…',
         downloading: '正在下载',
-        ready: '文件已就绪',
+        ready: '下载完成',
         cancelled: '下载已取消',
         error: state.error,
       }[state.phase];

@@ -487,8 +487,28 @@ body #app-loading.loading-native .load-actions button {
 body #app-loading.loading-native.loading-fullscreen {
   inset: 0;
 }
-body.mobile-app #app-loading.loading-native.loading-fullscreen:not(.loading-native-rotated) {
-  inset: var(--app-content-inset);
+body.mobile-app #app-loading.loading-native:not(.loading-native-rotated) {
+  inset: 0;
+}
+body.mobile-app #app-loading.loading-native {
+  --load-safe-top: var(--safe-top, 0px);
+  --load-safe-right: var(--safe-right, 0px);
+  --load-safe-bottom: var(--safe-bottom, 0px);
+  --load-safe-left: var(--safe-left, 0px);
+}
+body.mobile-app #app-loading.loading-native.loading-native-rotated {
+  --load-safe-top: var(--safe-right, 0px);
+  --load-safe-right: var(--safe-bottom, 0px);
+  --load-safe-bottom: var(--safe-left, 0px);
+  --load-safe-left: var(--safe-top, 0px);
+}
+body.mobile-app #app-loading.loading-native .loading-card {
+  padding: calc(56px + var(--load-safe-top)) max(24px, var(--load-safe-right))
+    max(12px, var(--load-safe-bottom)) max(24px, var(--load-safe-left));
+}
+body.mobile-app #app-loading.loading-native .load-actions {
+  top: calc(18px + var(--load-safe-top));
+  left: max(24px, var(--load-safe-left));
 }
 body #app-loading.loading-native.loading-native-rotated {
   inset: auto;
@@ -498,9 +518,6 @@ body #app-loading.loading-native.loading-native-rotated {
   height: var(--load-frame-height);
   transform-origin: 0 0;
   transform: rotate(90deg);
-}
-body #app-loading.loading-native.loading-native-rotated .loading-card {
-  padding: 56px 24px 12px;
 }
 body #app-loading.loading-native.loading-native-rotated #load-transfers {
   grid-template-columns: repeat(2, minmax(0, 1fr));

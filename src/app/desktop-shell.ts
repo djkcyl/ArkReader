@@ -4,6 +4,7 @@ import './desktop-shell.css';
 import './qol.css';
 import { mountWindowChrome } from './window-chrome';
 import { VersionNotice, type ResourceUpdate } from './version-notice';
+import { AppUpdates } from './app-updates';
 import { HomeMusic } from './home-music';
 import type { PreparedStartupMusic } from './home-music-boot';
 import { AudioPage } from './audio-page';
@@ -283,6 +284,7 @@ export function mountDesktopShell(options: {
   if (downloads) header.after(downloads.root);
   document.getElementById('app')!.append(notice);
   const versions = new VersionNotice(resources, () => show('resources'));
+  if (!isWeb) new AppUpdates(about, rail, () => show('about'));
   mountResourceSource(
     resources
       .querySelector('.desktop-page-heading')!

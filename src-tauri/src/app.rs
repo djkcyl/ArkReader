@@ -18,6 +18,9 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::AppHandleExt;
 use tower::ServiceExt;
 
+#[path = "app_update.rs"]
+mod app_update;
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[path = "webview_health.rs"]
 mod webview_health;
@@ -364,6 +367,10 @@ fn app_info(app: tauri::AppHandle) -> Value {
     json!({"version":app.package_info().version.to_string(),"platform":std::env::consts::OS,"library":state.library,"displayRecovery":notice})
 }
 #[tauri::command]
+async fn app_check_update(app: tauri::AppHandle) -> Result<app_update::AppUpdate, String> {
+    app_update::check(app.package_info().version.to_string()).await
+}
+#[tauri::command]
 fn app_ui_heartbeat(app: tauri::AppHandle, generation: u64) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     app.state::<AppState>().health.beat(generation);
@@ -666,7 +673,7 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
-            app_info, app_request, app_insets, app_playing, app_catalog_mode, app_retry, app_cancel_startup,
+            app_info, app_check_update, app_request, app_insets, app_playing, app_catalog_mode, app_retry, app_cancel_startup,
             app_startup_ready, app_startup_progress, app_quit, app_open_library,
             app_ui_ready, app_ui_failed, app_ui_heartbeat, app_frontend_log, app_start_dragging
         ])

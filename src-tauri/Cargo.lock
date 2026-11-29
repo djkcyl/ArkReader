@@ -76,11 +76,12 @@ dependencies = [
 
 [[package]]
 name = "arkreader-desktop"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "arkreader-resource-engine",
  "axum",
  "http-body-util",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
  "tauri",
@@ -96,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "arkreader-resource-engine"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "anyhow",
  "axum",

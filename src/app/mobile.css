@@ -24,6 +24,17 @@ body.mobile-app.mobile-catalog-mode #app {
   padding: 0;
   grid-template-rows: minmax(0, 1fr);
 }
+body.mobile-app.mobile-catalog-mode #app > main {
+  grid-row: 1;
+}
+/* Keep the ordinary library out of both painting and hit testing while the
+   catalog/player owns the screen, including the cutout and system-bar insets. */
+body.mobile-app.mobile-catalog-mode #intro {
+  visibility: hidden;
+}
+body.mobile-app.mobile-catalog-mode .native-catalog-host {
+  visibility: visible;
+}
 body.mobile-app.mobile-catalog-mode #app > .brand,
 body.mobile-app.mobile-catalog-mode .desktop-rail {
   display: none;

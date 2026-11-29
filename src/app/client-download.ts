@@ -168,6 +168,18 @@ class ClientDownloads {
         : 'application/octet-stream';
       this.state.url = URL.createObjectURL(new Blob(pieces, { type }));
       this.state.phase = 'ready';
+      const save = document.createElement('a');
+      save.href = this.state.url;
+      save.download = file.name;
+      save.hidden = true;
+      document.body.append(save);
+      try {
+        save.click();
+      } catch {
+        // The completed file remains available through the manual save link.
+      } finally {
+        save.remove();
+      }
     } catch (error) {
       const cancelled =
         signal.aborted &&
