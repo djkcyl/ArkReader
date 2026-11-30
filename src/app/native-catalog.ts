@@ -2924,7 +2924,10 @@ export class NativeCatalogView {
     if (!group) throw Error('剧情章节不存在');
     const review = this.data!.reviews[group.id];
     if (!review) throw Error('本章节没有剧情回顾配置');
-    const stories = group.stories.filter((story) => review.stories[story.id]);
+    // The shared catalog also includes playable entry movies and other official
+    // story triggers absent from the review table. Review data supplies artwork
+    // and summaries, not a second whitelist of chapter contents.
+    const stories = group.stories;
     if (!stories.length) throw Error('本章节没有可播放的剧情');
     const page = review.kind === 2 ? 'mini_review_detail_state' : 'activity_review_detail_state';
     const size: [number, number] = [this.width, this.height];

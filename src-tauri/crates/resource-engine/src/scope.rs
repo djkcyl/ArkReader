@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 #[serde(rename_all = "kebab-case")]
 pub enum StoryKind {
     Review,
+    ChapterEntry,
     RoguelikeEntry,
     RoguelikeEnding,
     ActivityAnnouncement,

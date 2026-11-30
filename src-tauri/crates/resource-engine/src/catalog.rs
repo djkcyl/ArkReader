@@ -1,6 +1,9 @@
 use crate::{
     index,
-    model::{Faction, Index, Operator, OperatorRecord, ReviewGroup, StoryEntry},
+    model::{
+        ChapterEntry, Faction, Index, Operator, OperatorRecord, ReviewGroup, ReviewStory,
+        StoryEntry,
+    },
     scope::{classify, StoryKind},
     source::Source,
     special::{self, Special},
@@ -9,7 +12,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::Path,
 };
 
@@ -125,6 +128,8 @@ pub struct Metadata {
     pub operators: BTreeMap<String, OperatorRecord>,
     pub factions: Vec<Faction>,
     pub special: Special,
+    #[serde(default)]
+    pub chapter_entries: BTreeMap<String, ChapterEntry>,
 }
 impl Metadata {
     pub async fn load(data: &Path, index: &Index, source: &Source) -> Result<Self> {
@@ -137,6 +142,7 @@ impl Metadata {
             "sandbox_perm_table",
             "activity_table",
             "stage_table",
+            "zone_table",
         ] {
             let matches: Vec<_> = index
                 .routes
@@ -160,6 +166,7 @@ impl Metadata {
             Ok(Self {
                 review,
                 entries: tables::story_entries(&entries)?,
+                chapter_entries: tables::chapter_entries(&raw["zone_table"])?,
                 operators: tables::operators(&raw["character_table"], &raw["handbook_info_table"])?,
                 factions: tables::factions(&raw["handbook_team_table"])?,
                 special: special::parse(
@@ -243,6 +250,45 @@ impl<'a> Builder<'a> {
     }
 }
 
+fn review_order(entry: &ReviewGroup) -> Result<Vec<&ReviewStory>> {
+    let mut rows: Vec<_> = entry.stories.iter().collect();
+    if entry.entry_type == 0 {
+        rows.sort_by_key(|r| r.story_sort);
+        return Ok(rows);
+    }
+    // storySort can be stale or duplicated. Preserve the authored array order
+    // among available rows, but keep each in-chapter prerequisite before its
+    // dependent (including interludes placed late in both the array and sort).
+    let positions: HashMap<_, _> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| {
+            row.story_id
+                .as_deref()
+                .filter(|id| !id.is_empty())
+                .map(|id| (id, i))
+        })
+        .collect();
+    let mut pending: BTreeSet<_> = (0..rows.len()).collect();
+    let mut ordered = Vec::with_capacity(rows.len());
+    while !pending.is_empty() {
+        let next = pending.iter().copied().find(|&i| {
+            rows[i]
+                .story_dependence
+                .as_deref()
+                .and_then(|id| positions.get(id))
+                // Later chapters refer to themselves for their unlock state.
+                // That is not a reading-order edge.
+                .filter(|&&dependency| dependency != i)
+                .is_none_or(|dependency| !pending.contains(dependency))
+        });
+        let i = next.with_context(|| format!("Cyclic chapter story dependencies: {}", entry.id))?;
+        pending.remove(&i);
+        ordered.push(rows[i]);
+    }
+    Ok(ordered)
+}
+
 pub fn build(index: &Index, metadata: &Metadata) -> Result<Catalog> {
     let mut b = Builder {
         index,
@@ -251,8 +297,7 @@ pub fn build(index: &Index, metadata: &Metadata) -> Result<Catalog> {
         stories: HashSet::new(),
     };
     for entry in &metadata.review {
-        let mut rows: Vec<_> = entry.stories.iter().collect();
-        rows.sort_by_key(|r| r.story_sort);
+        let rows = review_order(entry)?;
         if entry.entry_type == 0 && !metadata.operators.is_empty() {
             for row in rows {
                 let id = row.story_txt.as_deref().unwrap_or_default();
@@ -300,7 +345,7 @@ pub fn build(index: &Index, metadata: &Metadata) -> Result<Catalog> {
             entry.name.as_deref().unwrap_or_default(),
             category,
         );
-        for row in rows {
+        for (order, row) in rows.into_iter().enumerate() {
             b.add(
                 row.story_txt.as_deref().unwrap_or_default(),
                 group,
@@ -309,13 +354,20 @@ pub fn build(index: &Index, metadata: &Metadata) -> Result<Catalog> {
                     row.story_code.as_deref().unwrap_or_default(),
                     row.avg_tag.as_deref().unwrap_or_default(),
                 ],
-                row.story_sort,
+                i32::try_from(order)?,
                 StoryKind::Review,
             );
         }
     }
     for entry in &metadata.entries {
-        let Some(kind) = classify(entry) else {
+        let chapter = metadata
+            .chapter_entries
+            .get(&entry.id)
+            .filter(|_| !entry.disabled && !entry.trigger.use_regex && entry.trigger.kind == 6);
+        let Some(kind) = chapter
+            .map(|_| StoryKind::ChapterEntry)
+            .or_else(|| classify(entry))
+        else {
             continue;
         };
         let id = entry.id.as_str();
@@ -327,7 +379,11 @@ pub fn build(index: &Index, metadata: &Metadata) -> Result<Catalog> {
             .rsplit('/')
             .next()
             .context("Missing direct story group")?;
-        let group = if let Some(&i) = b.group_ids.get(parent) {
+        let group = if let Some(chapter) = chapter {
+            *b.group_ids
+                .get(&chapter.group)
+                .context("Mainline story entry has no chapter")?
+        } else if let Some(&i) = b.group_ids.get(parent) {
             i
         } else {
             match kind {
@@ -358,6 +414,16 @@ pub fn build(index: &Index, metadata: &Metadata) -> Result<Catalog> {
         let mut tag = String::new();
         let mut order = 100000 + b.stories.len() as i32;
         match kind {
+            StoryKind::ChapterEntry => {
+                title = chapter.unwrap().title.clone();
+                tag = if entry.video_resource {
+                    "影片"
+                } else {
+                    "幕间"
+                }
+                .into();
+                order = -1;
+            }
             StoryKind::ActivityEntryVideo => {
                 title = "活动片头".into();
                 tag = "影片".into();

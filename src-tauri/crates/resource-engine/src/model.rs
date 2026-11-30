@@ -103,6 +103,12 @@ pub struct Trigger {
     pub use_regex: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ChapterEntry {
+    pub group: String,
+    pub title: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Operator {

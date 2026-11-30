@@ -108,6 +108,30 @@ pub fn story_entries(raw: &[u8]) -> Result<Vec<StoryEntry>> {
         .collect()
 }
 
+pub fn chapter_entries(raw: &[u8]) -> Result<BTreeMap<String, ChapterEntry>> {
+    let f = Flat::new(raw)?;
+    let mut result = BTreeMap::new();
+    // Mainline zone entries bind their replay button to a StoryDB script.
+    for (group, row) in f.pairs(f.root()?, 10)? {
+        ensure!(
+            f.string(row, 4)? == group,
+            "Mainline zone identity mismatch"
+        );
+        let Some(script) = f.optional_string(row, 18)?.filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let caption = f.string(row, 22)?;
+        result.insert(
+            script.to_lowercase(),
+            ChapterEntry {
+                group,
+                title: caption.strip_prefix("观看").unwrap_or(&caption).to_owned(),
+            },
+        );
+    }
+    Ok(result)
+}
+
 pub fn factions(raw: &[u8]) -> Result<Vec<Faction>> {
     let f = Flat::new(raw)?;
     let mut rows = Vec::new();
