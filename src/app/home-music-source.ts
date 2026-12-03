@@ -1,5 +1,6 @@
 import type { Pack } from '../player/runtime';
-import { resourceRequest, waitForPoll, type OperationStatus } from './resource-api';
+import { chapterPreferences, type ChapterAutoMemory } from './chapter-music';
+import { resourceRequest, prepareRemoteOperation, type OperationStatus } from './resource-api';
 
 export interface MusicTrack {
   id: string;
@@ -17,6 +18,8 @@ export interface MusicPack {
   intro: string;
   loop: string;
   volume: number;
+  crossfade?: number;
+  delay?: number;
   assets: Pack['assets'];
 }
 export const storageKey = 'arkreader.homeMusic';
@@ -25,48 +28,41 @@ export async function prepareMusic(
   id: string,
   signal: AbortSignal,
   update: (value: OperationStatus<MusicPack>) => void,
+  chapter = false,
+  option?: string,
 ): Promise<MusicPack> {
-  const operation = await resourceRequest<OperationStatus<MusicPack>>(
-    `/api/home-music/${encodeURIComponent(id)}/prepare`,
-    {},
+  return prepareRemoteOperation<MusicPack>(
+    `/api/${chapter ? 'chapter-music' : 'home-music'}/${encodeURIComponent(id)}/prepare`,
+    chapter ? { option: option ?? 'default' } : {},
+    signal,
+    update,
+    true,
   );
-  const url = `/api/home-music/operations/${operation.id}`;
-  const cancel = () => {
-    void resourceRequest(url + '/cancel', {}).catch(() => {});
-  };
-  signal.addEventListener('abort', cancel, { once: true });
-  try {
-    if (signal.aborted) {
-      cancel();
-      signal.throwIfAborted();
-    }
-    for (;;) {
-      const value = await resourceRequest<OperationStatus<MusicPack>>(url, undefined, signal);
-      update(value);
-      if (value.state === 'completed') return value.result!;
-      if (value.state === 'failed') throw Error(value.error || '音乐暂时未能播放');
-      if (value.state === 'cancelled') throw new DOMException('已取消', 'AbortError');
-      await waitForPoll(180, signal);
-    }
-  } finally {
-    signal.removeEventListener('abort', cancel);
-  }
 }
-
 export interface MusicSettings {
   enabled: boolean;
+  followChapter: boolean;
   volume: number;
   track: string;
+  chapters: { choices: Record<string, string>; automatic: Record<string, ChapterAutoMemory> };
 }
 export interface StartupMusicPayload {
   catalog?: MusicCatalog;
   pack?: MusicPack;
 }
 export function musicSettings(): MusicSettings {
-  const value = { enabled: true, volume: 0.25, track: '' };
+  const value: MusicSettings = {
+    enabled: true,
+    followChapter: true,
+    volume: 0.25,
+    track: '',
+    chapters: chapterPreferences(undefined),
+  };
   try {
     const saved = JSON.parse(localStorage.getItem(storageKey) ?? '{}');
     value.enabled = saved.enabled !== false;
+    value.followChapter = saved.followChapter !== false;
+    value.chapters = chapterPreferences(saved.chapters);
     if (typeof saved.track === 'string') value.track = saved.track;
     if (typeof saved.volume === 'number' && Number.isFinite(saved.volume))
       value.volume = Math.max(0, Math.min(1, saved.volume));

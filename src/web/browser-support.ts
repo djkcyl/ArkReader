@@ -27,6 +27,7 @@ export class WebEnvironmentError extends Error {
 export function checkPlaybackEnvironment(): void {
   for (const [available, feature] of [
     [typeof AudioContext === 'function', 'Web Audio'],
+    [typeof AudioWorkletNode === 'function', 'AudioWorklet 流式音频'],
     [typeof Worker === 'function', 'Web Worker'],
     [
       typeof WebAssembly === 'object' && typeof WebAssembly.instantiate === 'function',

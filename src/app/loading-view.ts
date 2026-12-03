@@ -5,8 +5,17 @@ import { resourceLabel, transferSpeed, renderTransfers } from './transfer-labels
 import type { ScriptCompatibility } from '../core/script-compatibility';
 import { isMobile } from './platform';
 
+let shared: LoadingView | undefined;
+export function applicationLoadingView() {
+  return (shared ??= new LoadingView());
+}
+
 export class LoadingView {
   readonly root = document.createElement('section');
+  private generation = 0;
+  get revision() {
+    return this.generation;
+  }
   private started = 0;
   private timer?: ReturnType<typeof setInterval>;
   private cancel = () => {};
@@ -82,6 +91,7 @@ export class LoadingView {
     cancel: () => void,
     options: { fullscreen?: boolean; native?: boolean } = {},
   ) {
+    this.generation++;
     this.cancel = cancel;
     this.started = performance.now();
     this.root.hidden = false;
@@ -153,12 +163,13 @@ export class LoadingView {
     if (state.transfers) this.transfers = state.transfers;
     const transfers = this.transfers;
     this.el('load-detail').textContent =
-      state.phase === 'seek'
+      state.detail ??
+      (state.phase === 'seek'
         ? `跳转进度 ${state.done}% · 正在恢复画面与分支`
         : state.phase === 'decode' && state.total
           ? `画面与声音：${state.done} / ${state.total} 项`
           : state.phase === 'convert' && state.total
-            ? `解包与转换：${state.done} / ${state.total} 个资源包已完成`
+            ? `准备资源：${state.done} / ${state.total} 个资源包已完成`
             : state.phase === 'verify' && state.total
               ? `播放检查：${state.done} / ${state.total} 项`
               : state.phase === 'started'
@@ -167,7 +178,7 @@ export class LoadingView {
                   ? `资源已就绪 ${transfers.readyFiles} / ${transfers.totalFiles} · 已缓存 ${transfers.cachedFiles} 个`
                   : state.total
                     ? `已完成 ${state.done} / ${state.total} 项`
-                    : '正在统计所需资源…';
+                    : '正在统计所需资源…');
     this.el('load-transfer-summary').textContent = transfers?.totalFiles
       ? [
           `资源包 ${transfers.readyFiles} / ${transfers.totalFiles} 已就绪`,
@@ -191,10 +202,10 @@ export class LoadingView {
       this.el('load-transfers').hidden = true;
     }
   }
-  fail(error: unknown, retry: () => void) {
+  fail(error: unknown, retry: () => void, message = '这段剧情暂时未能打开') {
     clearInterval(this.timer);
     this.root.classList.add('load-failed');
-    this.el('load-message').textContent = '这段剧情暂时未能打开';
+    this.el('load-message').textContent = message;
     this.el('load-transfers').hidden = true;
     this.el('load-detail').textContent = '已下载的资源会保留，可以重试。';
     this.el('load-hint').hidden = true;
@@ -228,6 +239,7 @@ export class LoadingView {
     this.button('load-retry').hidden = true;
   }
   close() {
+    this.generation++;
     clearInterval(this.timer);
     if (this.root.hasAttribute('popover') && this.root.matches(':popover-open'))
       this.root.hidePopover();

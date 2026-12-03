@@ -1,3 +1,4 @@
+import type { RasterImage } from './asset-load';
 import { sampleKeys, type CurveKey } from './particle-math';
 import { loadFont, loadImage, releaseFont } from './asset-load';
 
@@ -49,13 +50,7 @@ interface Box {
   alpha: number;
 }
 let fontSerial = 0;
-function sliced(
-  c: CanvasRenderingContext2D,
-  img: HTMLImageElement,
-  b: number[],
-  w: number,
-  h: number,
-) {
+function sliced(c: CanvasRenderingContext2D, img: RasterImage, b: number[], w: number, h: number) {
   const [l, bt, r, t] = b,
     fx = Math.min(1, w / (l + r)),
     fy = Math.min(1, h / (t + bt));
@@ -73,7 +68,7 @@ function sliced(
 }
 
 export class StampRenderer {
-  private images = new Map<string, HTMLImageElement>();
+  private images = new Map<string, RasterImage>();
   private fonts = new Map<string, { face: FontFace; url: string; family: string }>();
   dispose() {
     for (const font of this.fonts.values()) releaseFont(font.face);

@@ -1,6 +1,6 @@
 use crate::{
     artifacts::{self, Artifacts},
-    cache::{safe_path, write_json},
+    cache::write_json,
     catalog::{Catalog, Metadata},
     client_assets::ClientAssets,
     export::Exporter,
@@ -40,6 +40,8 @@ pub struct Base {
     pub filters: Value,
     pub blocker: Value,
     pub covers: BTreeMap<String, ImageFile>,
+    #[serde(default)]
+    pub cover_sources: BTreeMap<String, String>,
     pub bundles: BTreeSet<String>,
     pub files: BTreeSet<String>,
 }
@@ -49,7 +51,10 @@ pub struct Version {
     pub source: Source,
     pub client: ClientAssets,
     pub base: Arc<Base>,
+    pub archives: Option<Arc<crate::archives::Archive>>,
+    pub archive_error: Option<String>,
     pub(crate) native_catalog: tokio::sync::OnceCell<Arc<crate::native_catalog::Catalog>>,
+    pub(crate) chapter_music: tokio::sync::OnceCell<Arc<Vec<crate::chapter_music::Track>>>,
     pub(crate) download_bindings: OnceLock<crate::story_cache::Bindings>,
 }
 #[derive(Serialize, Deserialize)]
@@ -59,6 +64,8 @@ struct StoredIndex {
 }
 
 pub struct Engine {
+    gc_running: AtomicBool,
+    gc_dirty: AtomicBool,
     pub data: PathBuf,
     pub runtime: PathBuf,
     pub jobs: Jobs,
@@ -73,7 +80,6 @@ pub struct Engine {
     update: Mutex<Update>,
     ready: AtomicBool,
     pub(crate) playing: AtomicBool,
-    pub(crate) shared_files: Mutex<BTreeSet<String>>,
     pub(crate) cache_store: Mutex<crate::story_cache::Store>,
 }
 impl Engine {
@@ -103,12 +109,17 @@ impl Engine {
         let runtime = session.path().to_owned();
         let cancel = CancellationToken::new();
         let store = Arc::new(MediaStore::new(&runtime.join("media"))?);
-        let artifacts = Arc::new(Artifacts::new(&data)?);
+        let artifacts = Arc::new(Artifacts::default());
+        artifacts.bind(&store);
+        let jobs = Jobs::new(cancel.clone());
+        jobs.bind(&store);
         let cache_store = Mutex::new(crate::story_cache::Store::load(&data));
         Ok(Arc::new(Self {
+            gc_running: AtomicBool::new(false),
+            gc_dirty: AtomicBool::new(false),
             data,
             runtime,
-            jobs: Jobs::new(cancel.clone()),
+            jobs,
             store,
             artifacts,
             decode: Arc::new(Semaphore::new(2)),
@@ -120,12 +131,54 @@ impl Engine {
             update: Mutex::new(Update::default()),
             ready: AtomicBool::new(false),
             playing: AtomicBool::new(false),
-            shared_files: Mutex::new(BTreeSet::new()),
             cache_store,
         }))
     }
     pub fn is_ready(&self) -> bool {
         self.ready.load(Ordering::Acquire)
+    }
+    pub fn memory_work_pending(&self) -> bool {
+        self.gc_running.load(Ordering::Acquire)
+    }
+    pub fn release_resources(self: &Arc<Self>, id: &str) {
+        self.store.release(id);
+        self.gc_dirty.store(true, Ordering::SeqCst);
+        self.schedule_trim();
+    }
+    pub fn reset_view(self: &Arc<Self>) {
+        for id in self
+            .jobs
+            .cancel_view()
+            .into_iter()
+            .chain(self.store.lease_ids())
+        {
+            self.store.release(&id);
+        }
+        self.gc_dirty.store(true, Ordering::SeqCst);
+        self.schedule_trim();
+    }
+    fn schedule_trim(self: &Arc<Self>) {
+        if self.gc_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let engine = self.clone();
+        tokio::spawn(async move {
+            while engine.gc_dirty.swap(false, Ordering::SeqCst) {
+                while !engine.jobs.while_idle(|| {
+                    engine.store.trim();
+                    engine.artifacts.trim();
+                }) {
+                    if engine.cancel.is_cancelled() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            engine.gc_running.store(false, Ordering::SeqCst);
+            if engine.gc_dirty.load(Ordering::SeqCst) {
+                engine.schedule_trim();
+            }
+        });
     }
     pub fn source_origin(&self) -> Origin {
         fs::read(self.data.join("resource-source.json"))
@@ -136,6 +189,26 @@ impl Engine {
             } else {
                 Origin::Official
             })
+    }
+    pub fn setup_required(&self) -> bool {
+        !self.data.join("initial-setup.json").is_file() && !self.data.join("index.json").is_file()
+    }
+    pub fn historical_resources(&self) -> bool {
+        fs::read(self.data.join("historical-resources.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<bool>(&raw).ok())
+            .unwrap_or(false)
+    }
+    pub fn configure_source(&self, origin: Origin, historical: Option<bool>) -> Result<()> {
+        self.select_source(origin)?;
+        if let Some(enabled) = historical {
+            write_json(&self.data.join("historical-resources.json"), &enabled)?;
+        }
+        Ok(())
+    }
+    pub fn complete_setup(&self, origin: Origin, historical: Option<bool>) -> Result<()> {
+        self.configure_source(origin, historical)?;
+        write_json(&self.data.join("initial-setup.json"), &json!({"format":1}))
     }
     pub fn select_source(&self, origin: Origin) -> Result<()> {
         #[cfg(target_os = "emscripten")]
@@ -229,16 +302,10 @@ impl Engine {
             checked_at,
             ..Default::default()
         };
-        let (manifest, online) = match official {
+        let (mut manifest, mut online) = match official {
             Ok(manifest) => {
                 update.official_version = Some(manifest.version.clone());
                 update.official_client_version = Some(manifest.client_version.clone());
-                // Persist the target before replacing files. A partially updated
-                // shared directory must resume this manifest, not an old index.
-                write_json(
-                    &self.data.join("resource-manifest.json"),
-                    &(artifacts::fingerprint(&manifest)?, &manifest),
-                )?;
                 (manifest, true)
             }
             Err(error) => {
@@ -254,6 +321,30 @@ impl Engine {
                 (previous, false)
             }
         };
+        // Check the naming scheme before replacing any cached package. New
+        // publisher formats must not poison a still-valid offline library.
+        manifest = manifest.normalize_bundle_names()?;
+        let unsupported = !crate::base_resources::supports_bundle_names(&manifest);
+        if unsupported {
+            let reason = format!("资源版本 {} 的包名格式尚未适配。", manifest.version);
+            let previous = cached
+                .as_ref()
+                .filter(|index| crate::base_resources::supports_bundle_names(&index.source))
+                .with_context(|| {
+                    format!("{reason} 当前没有可用的旧版索引，请更换资源来源或等待新版适配。")
+                })?;
+            update.state = "offline".into();
+            update.error = Some(reason);
+            update.message = "新资源格式尚未适配，继续使用已校验的缓存版本。".into();
+            manifest = previous.source.clone();
+            online = false;
+        }
+        if online {
+            write_json(
+                &self.data.join("resource-manifest.json"),
+                &(artifacts::fingerprint(&manifest)?, &manifest),
+            )?;
+        }
         let version = self
             .build_version(manifest, cached.as_ref(), online, &job)
             .await?;
@@ -271,6 +362,9 @@ impl Engine {
                 .unwrap_or(&version.index.source.client_version),
             &update.baseline,
         );
+        if unsupported {
+            update.warning = update.message.clone();
+        }
         if update.state == "not-checked" {
             update.state = if cached
                 .as_ref()
@@ -290,21 +384,7 @@ impl Engine {
                 index: version.index.as_ref().clone(),
             },
         )?;
-        if online {
-            job.phase(Phase::BaseVerify, "清理过期资源…", 0, 1, "");
-            let cache = version.source.cache.clone();
-            let names = version.index.source.entries.keys().cloned().collect();
-            let client = version.client.clone();
-            let data = self.data.clone();
-            let cancel = job.cancel.clone();
-            crate::runtime::blocking(move || {
-                cache.prune(source::BUNDLE_CACHE, &names, &cancel)?;
-                client.prune(&cancel)?;
-                crate::historical::prune(&data, &cancel)?;
-                Ok::<_, anyhow::Error>(())
-            })
-            .await??;
-        }
+        self.store.pin(&version.base.files);
         *self.version.write().await = Some(Arc::new(version));
         *self.update.lock().unwrap() = update;
         self.ready.store(true, Ordering::Release);
@@ -368,30 +448,22 @@ impl Engine {
             &client.identity.manifest_sha256,
         ))?;
         let artifacts = self.artifacts.clone();
-        let runtime = self.runtime.clone();
         let lookup = key.clone();
         let cancel = job.cancel.clone();
-        #[cfg(target_os = "emscripten")]
-        artifacts.prepare_restore("base", &lookup, &cancel).await?;
         let saved =
-            crate::runtime::blocking(move || artifacts.restore("base", &lookup, &runtime, &cancel))
-                .await??;
+            crate::runtime::blocking(move || artifacts.restore("base", &lookup, &cancel)).await??;
         job.extra("baseCacheHit", json!(saved.is_some()));
         let mut base: Base = if let Some(saved) = saved {
             job.phase(Phase::BaseVerify, "常用资源已就绪", 1, 1, "界面与目录");
             serde_json::from_value(saved)?
         } else {
             let base = self.prepare_base(&index, &source, &client, job).await?;
-            let files = base.files.iter().cloned().collect::<Vec<_>>();
             let artifacts = self.artifacts.clone();
-            let runtime = self.runtime.clone();
             let cancel = job.cancel.clone();
             let metadata = serde_json::to_value(&base)?;
             let key = key.clone();
-            crate::runtime::blocking(move || {
-                artifacts.store("base", &key, &runtime, &files, metadata, &cancel)
-            })
-            .await??;
+            crate::runtime::blocking(move || artifacts.store("base", &key, metadata, &cancel))
+                .await??;
             base
         };
         base.catalog.version = index.source.version.clone();
@@ -404,13 +476,34 @@ impl Engine {
                 self.store.named(file, &serde_json::to_vec(profile)?)?;
             }
         }
+        let archives = self.historical_resources().then(|| {
+            crate::archives::Archive::new(self.data.clone(), self.runtime.join("history"), online)
+        });
+        let mut archive_error = None;
+        if let Some(archives) = &archives {
+            let mut augmented: Base = serde_json::from_value(serde_json::to_value(&base)?)?;
+            match archives
+                .enrich_catalog(&index, &mut augmented, &self.store, job)
+                .await
+            {
+                Ok(()) => base = augmented,
+                Err(error) => {
+                    crate::error::checkpoint(&job.cancel)?;
+                    archive_error = Some(format!("{error:#}"));
+                }
+            }
+            archives.release_scan().await;
+        }
         Ok(Version {
             content_key: key,
             index,
             source: source.detached(self.cancel.clone()),
             client: client.detached(self.cancel.clone()),
             base: Arc::new(base),
+            archives,
+            archive_error,
             native_catalog: tokio::sync::OnceCell::new(),
+            chapter_music: tokio::sync::OnceCell::new(),
             download_bindings: OnceLock::new(),
         })
     }
@@ -425,16 +518,21 @@ impl Engine {
             .unwrap_or_else(|| json!({"running":false,"message":"","error":null}));
         Ok(json!({
             "resourceSource":self.source_origin(),
+            "setupRequired":self.setup_required(),
+            "historicalResources":self.historical_resources(),
+            "historicalResourceError":current.and_then(|v|v.archive_error.as_ref()),
+            "historicalResourceNotice":current.and_then(|v|v.archives.as_ref()).and_then(|a|a.notice()),
             "version":current.map(|v|v.index.source.version.as_str()),
+            "clientVersion":current.map(|v|v.index.source.client_version.as_str()),
             "stories":current.map_or(0,|v|v.index.stories.len()),
             "storyPlayerScripts":current.map_or(0,|v|v.base.catalog.stories.len()),
             "media":current.map_or(0,|v|v.index.media.len()),
             "job":job,
             "baseResources":{"ready":self.is_ready(),"bundleCount":current.map_or(0,|v|v.base.bundles.len()),"coverCount":current.map_or(0,|v|v.base.covers.len())},
             "setupPaused":self.data.join("setup-paused").exists(),
-            "startupSkinReady":self.store.directory.join("native-judge-dialog-bg.png").is_file()
-                && self.store.directory.join("native-setting-action.png").is_file(),
-            "cursorReady":self.store.directory.join("native-cursor.json").is_file(),
+            "startupSkinReady":self.store.contains("native-judge-dialog-bg.png")
+                && self.store.contains("native-setting-action.png"),
+            "cursorReady":self.store.contains("native-cursor.json"),
             "resourceUpdate":self.update.lock().unwrap().clone()
         }))
     }
@@ -454,9 +552,12 @@ impl Engine {
             data: self.data.clone(),
             index: version.index.clone(),
             source: version.source.clone(),
+            archives: version.archives.clone(),
+            progress: None,
         };
+        let variables = stories.variables(id).await?;
         Ok(
-            json!({ "id": id, "script": stories.text(id, false).await?, "variables": version.index.variables }),
+            json!({ "id": id, "script": stories.text(id, false).await?, "variables": variables.values, "audioCorrections": variables.audio_corrections }),
         )
     }
 
@@ -470,19 +571,7 @@ impl Engine {
         let engine = self.clone();
         let progress = job.clone();
         self.jobs.spawn(job.clone(), async move {
-            let mut pack = engine.prepare_story(version, &id, progress).await?;
-            if let Some(base) = engine.movie_base.get() {
-                if let Some(assets) = pack["assets"].as_object_mut() {
-                    for asset in assets.values_mut().filter(|asset| asset["kind"] == "video") {
-                        if let Some(name) = asset["url"]
-                            .as_str()
-                            .and_then(|url| url.strip_prefix("/media/"))
-                        {
-                            asset["url"] = format!("{base}/{name}").into();
-                        }
-                    }
-                }
-            }
+            let pack = engine.prepare_story(version, &id, progress).await?;
             Ok(pack)
         });
         Ok(job)
@@ -501,6 +590,8 @@ impl Engine {
             data: self.data.clone(),
             index: version.index.clone(),
             source: source.clone(),
+            archives: version.archives.clone(),
+            progress: Some(job.clone()),
         };
         let plan = planning::plan(&stories, id).await?;
         let brief = version.base.metadata.review.iter().find_map(|group| {
@@ -523,6 +614,11 @@ impl Engine {
             .map(|id| id.strip_prefix("info/").unwrap_or(id))
             .unwrap_or(id);
         let summary = stories.text(summary_id, true).await?;
+        let summary_binding = if version.index.summaries.contains_key(summary_id) {
+            None
+        } else {
+            stories.archive_binding(summary_id, true).await?
+        };
         let signature = artifacts::fingerprint(&(
             crate::RESOURCE_REVISION,
             &version.index.source.version,
@@ -530,27 +626,18 @@ impl Engine {
             id,
             &plan.script,
             &summary,
-            &version.index.variables,
+            &plan.variables,
         ))?;
         let pack_path = self.runtime.join("packs").join(format!("{signature}.json"));
         if let Ok(raw) = tokio::fs::read(&pack_path).await {
             if let Ok(pack) = serde_json::from_slice::<Value>(&raw) {
-                if let Ok(receipts) = serde_json::from_value::<BTreeMap<String, artifacts::Receipt>>(
-                    pack["mediaReceipts"].clone(),
-                ) {
-                    let root = self.runtime.clone();
-                    let cancel = job.cancel.clone();
-                    let valid = crate::runtime::blocking(move || {
-                        receipts.iter().all(|(name, r)| {
-                            safe_path(&root.join("media"), name)
-                                .is_ok_and(|p| artifacts::valid(&p, r, &cancel))
-                        })
-                    })
-                    .await?;
-                    if valid {
-                        job.phase(Phase::Ready, "播放资源已就绪", 1, 1, "");
-                        return Ok(pack);
-                    }
+                let mut names = Vec::new();
+                artifacts::media_files(&pack["assets"], &mut names);
+                if names
+                    .iter()
+                    .all(|n| self.store.contains(n.trim_start_matches("media/")))
+                {
+                    return Ok(pack);
                 }
             }
         }
@@ -572,7 +659,9 @@ impl Engine {
             .chain(&dependencies)
             .cloned()
             .collect::<BTreeSet<_>>();
-        originals_needed.insert(version.index.stories[id].bundle.clone());
+        if let Some(route) = version.index.stories.get(id) {
+            originals_needed.insert(route.bundle.clone());
+        }
         if let Some(route) = version.index.summaries.get(summary_id) {
             originals_needed.insert(route.bundle.clone());
         }
@@ -590,6 +679,22 @@ impl Engine {
                 .map(|source| source.with_progress(job.clone()))
             })
             .collect::<Result<Vec<_>>>()?;
+        let recovered = plan.recovered_groups();
+        let recovered_sources = recovered
+            .iter()
+            .map(|(key, (binding, _))| {
+                Ok((
+                    key.clone(),
+                    binding
+                        .source(
+                            &self.data,
+                            job.cancel.clone(),
+                            !source.manifest.base_url.is_empty(),
+                        )?
+                        .with_progress(job.clone()),
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
         job.phase(
             Phase::Download,
             "下载所需剧情资源…",
@@ -618,8 +723,55 @@ impl Engine {
                         )
                     }),
             );
-        job.plan(transfers);
+        job.plan(transfers.chain(recovered_sources.values().flat_map(|s| {
+            s.manifest
+                .entries
+                .iter()
+                .map(|(name, e)| (s.transfer_key(name), name.clone(), e.total_size))
+        })));
         let mut originals = source.prefetch(&names, 4).await?;
+        for binding in plan
+            .script_binding
+            .iter()
+            .chain(plan.variable_binding.iter())
+            .chain(summary_binding.iter())
+        {
+            let archived = binding
+                .source(
+                    &self.data,
+                    job.cancel.clone(),
+                    !source.manifest.base_url.is_empty(),
+                )?
+                .with_progress(job.clone());
+            originals.extend(
+                archived
+                    .prefetch(
+                        &archived
+                            .manifest
+                            .entries
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                        4,
+                    )
+                    .await?,
+            );
+        }
+        for archived in recovered_sources.values() {
+            originals.extend(
+                archived
+                    .prefetch(
+                        &archived
+                            .manifest
+                            .entries
+                            .keys()
+                            .cloned()
+                            .collect::<Vec<_>>(),
+                        4,
+                    )
+                    .await?,
+            );
+        }
         for (source, movie) in historical.iter().zip(&plan.historical) {
             originals.push(source.bundle(&movie.bundle).await?);
         }
@@ -630,7 +782,7 @@ impl Engine {
             store: self.store.clone(),
         };
         let mut assets = BTreeMap::new();
-        let total = plan.wanted.len() + plan.historical.len();
+        let total = plan.wanted.len() + plan.historical.len() + recovered.len();
         for (done, (bundle, keys)) in plan.wanted.iter().enumerate() {
             crate::error::checkpoint(&job.cancel)?;
             job.phase(Phase::Convert, "准备画面与声音…", done, total, bundle);
@@ -673,10 +825,46 @@ impl Engine {
                 &movie.bundle,
             );
         }
+        for (n, (key, (binding, keys))) in recovered.iter().enumerate() {
+            crate::error::checkpoint(&job.cancel)?;
+            job.phase(
+                Phase::Convert,
+                "准备历史资源…",
+                plan.wanted.len() + plan.historical.len() + n,
+                total,
+                &binding.resource,
+            );
+            let source = recovered_sources[key].clone();
+            if binding.route.bundle.starts_with("raw/video/") {
+                let mut asset = self
+                    .video
+                    .export(&source, &binding.route.bundle, &self.store)
+                    .await?;
+                if let crate::media::Asset::Video(ref mut video) = asset {
+                    video.source = Some(binding.provenance());
+                }
+                for name in keys {
+                    assets.insert(name.clone(), asset.clone());
+                }
+            } else {
+                let exporter = Exporter {
+                    source,
+                    index: binding.index(&version.index),
+                    client: exporter.client.clone(),
+                    store: self.store.clone(),
+                };
+                assets.extend(
+                    exporter
+                        .bundle(&binding.route.bundle, keys, &plan.tile_sprites)
+                        .await?,
+                );
+            }
+        }
         let missing = plan
             .wanted
             .values()
             .flatten()
+            .chain(plan.supplemental.iter().map(|a| &a.reference.key))
             .filter(|key| !assets.contains_key(*key))
             .cloned()
             .collect::<Vec<_>>();
@@ -697,7 +885,10 @@ impl Engine {
             "clientVersion":version.index.source.client_version,
             "compatibility":plan.compatibility,
             "script":plan.script,
-            "variables":version.index.variables,
+            "variables":plan.variables,
+            "audioCorrections":plan.audio_corrections,
+            "warnings":plan.warnings(),
+            "scriptSource":plan.script_binding.as_ref().map(|b|b.provenance()),
             "assets":assets,
             "unresolvedSoundKeys":plan.unresolved_sound_keys,
             "unresolvedMusicKeys":plan.unresolved_music_keys,
@@ -705,30 +896,16 @@ impl Engine {
             "errors":[],
             "summary":summary,
             "skipBrief":brief,
-            "resourceBundles":{"direct":wanted,"dependencies":dependencies,"historicalMovies":plan.historical.iter().map(|movie|&movie.provenance).collect::<Vec<_>>()}
+            "resourceBundles":{"direct":wanted,"dependencies":dependencies,"historicalMovies":plan.historical.iter().map(|movie|&movie.provenance).collect::<Vec<_>>(),"historicalAssets":plan.supplemental.iter().map(|a|a.binding.provenance()).collect::<Vec<_>>()}
         });
         let mut files = Vec::new();
         artifacts::media_files(&pack["assets"], &mut files);
-        let files = files.into_iter().collect::<BTreeSet<_>>();
-        let runtime = self.runtime.clone();
-        let cancel = job.cancel.clone();
-        let receipts = crate::runtime::blocking(move || {
-            files
-                .into_iter()
-                .map(|name| {
-                    let path = safe_path(&runtime, &name)?;
-                    Ok((
-                        name.trim_start_matches("media/").to_owned(),
-                        artifacts::receipt(&path, &cancel)?,
-                    ))
-                })
-                .collect::<Result<BTreeMap<_, _>>>()
-        })
-        .await??;
-        pack["mediaReceipts"] = json!(receipts);
+        pack["mediaReceipts"] = json!({});
         write_json(&pack_path, &pack)?;
         let mut owned = names.into_iter().collect::<BTreeSet<_>>();
-        owned.insert(version.index.stories[id].bundle.clone());
+        if let Some(route) = version.index.stories.get(id) {
+            owned.insert(route.bundle.clone());
+        }
         if let Some(route) = version.index.summaries.get(summary_id) {
             owned.insert(route.bundle.clone());
         }
@@ -805,18 +982,11 @@ impl Engine {
             inputs,
         ))?;
         let artifacts = self.artifacts.clone();
-        let root = self.runtime.clone();
         let cancel = job.cancel.clone();
         let key = signature.clone();
-        #[cfg(target_os = "emscripten")]
-        artifacts.prepare_restore("music", &key, &cancel).await?;
         if let Some(result) =
-            crate::runtime::blocking(move || artifacts.restore("music", &key, &root, &cancel))
-                .await??
+            crate::runtime::blocking(move || artifacts.restore("music", &key, &cancel)).await??
         {
-            let mut files = Vec::new();
-            artifacts::media_files(&result, &mut files);
-            self.shared_files.lock().unwrap().extend(files);
             return Ok(result);
         }
         let source = version.source.with_progress(job.clone());
@@ -860,20 +1030,11 @@ impl Engine {
             "主页音乐未能完整读取。"
         );
         let result = json!({"id":id,"name":track.name,"version":version.index.source.version,"intro":keys["intro"],"loop":keys["loop"],"volume":track.volume,"assets":assets});
-        let mut files = Vec::new();
-        artifacts::media_files(&result, &mut files);
-        self.shared_files
-            .lock()
-            .unwrap()
-            .extend(files.iter().cloned());
         let artifacts = self.artifacts.clone();
-        let root = self.runtime.clone();
         let cancel = job.cancel.clone();
         let metadata = result.clone();
-        crate::runtime::blocking(move || {
-            artifacts.store("music", &signature, &root, &files, metadata, &cancel)
-        })
-        .await??;
+        crate::runtime::blocking(move || artifacts.store("music", &signature, metadata, &cancel))
+            .await??;
         Ok(result)
     }
 

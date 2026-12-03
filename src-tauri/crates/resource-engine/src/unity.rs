@@ -61,6 +61,7 @@ pub struct ObjectId {
 }
 
 pub struct Unity {
+    pub sources: crate::source_set::SourceSet,
     pub studio: Studio,
     pub containers: BTreeMap<String, Vec<ObjectId>>,
     schemas: BTreeMap<(String, i32), TypeTree>,
@@ -121,7 +122,10 @@ impl Unity {
                 }
             }
         }
+        let has_atlas = studio.objects().any(|o| o.class_id() == 687078895);
+        let sources = crate::source_set::SourceSet::new(inputs, has_atlas)?;
         Ok(Self {
+            sources,
             studio,
             containers,
             schemas: BTreeMap::new(),
@@ -354,6 +358,30 @@ impl Unity {
             "Official text route resolves to another object type"
         );
         Ok(object.read_text_bytes(128 * 1024 * 1024)?)
+    }
+
+    pub fn routed_objects(&self, route: &crate::model::Route) -> Result<Vec<ObjectId>> {
+        if let Some(path) = route.container.as_deref().filter(|s| !s.is_empty()) {
+            return self
+                .containers
+                .get(&path.to_lowercase())
+                .cloned()
+                .context("Official container missing");
+        }
+        let name = route
+            .name
+            .as_deref()
+            .context("Resource has neither a container nor an object name")?;
+        let ids = self
+            .primary_objects()
+            .filter(|o| o.name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+            .map(|o| ObjectId {
+                file: o.file_index(),
+                path: o.path_id(),
+            })
+            .collect::<Vec<_>>();
+        ensure!(!ids.is_empty(), "Named resource missing: {name}");
+        Ok(ids)
     }
 
     pub fn container(&self, path: &str, class: i32) -> Result<ObjectId> {

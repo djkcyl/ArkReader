@@ -1,35 +1,110 @@
 .resource-source {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
   margin: 18px 0;
 }
-.resource-source label {
-  display: flex;
-  align-items: center;
+.resource-source summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 8px 0;
+}
+.resource-source-current {
+  color: #596b75;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.resource-source-picker {
+  color-scheme: light;
+  border: 0;
+  padding: 0;
+  margin: 0 0 16px;
+  min-width: 0;
+}
+.resource-source-picker legend {
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.resource-source-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
-.resource-source select {
-  min-width: 120px;
-  min-height: 36px;
+.resource-source-card {
+  display: block;
+  min-width: 0;
+  padding: 16px 18px;
+  background: #f3f5f6;
+  border: 1px solid #b9c3c9;
+  cursor: pointer;
 }
-.resource-source > span {
-  flex-basis: 100%;
+.resource-source-card:has(input:checked) {
+  border-color: #008fb8;
+  box-shadow: inset 3px 0 #008fb8;
+}
+.resource-source-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.resource-source-title input {
+  accent-color: #008fb8;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.resource-source-card p,
+.resource-source-support {
+  margin: 10px 0;
+  color: #596b75;
   font-size: 12px;
-  color: #b45d40;
+  line-height: 1.6;
 }
-.resource-source > span:empty {
+.resource-history-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 18px;
+  font-size: 13px;
+}
+.resource-history-option input {
+  accent-color: #008fb8;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.resource-source-version {
+  min-height: 42px;
+  font-size: 12px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.resource-source-version span {
+  display: block;
+}
+.resource-source .source-version-refresh,
+.source-version-refresh {
+  display: inline-block;
+  margin-top: 7px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: #007c9e;
+  padding: 4px 0;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.resource-source form > p {
+  font-size: 12px;
+  color: #a44226;
+  overflow-wrap: anywhere;
+}
+.resource-source form > p:empty {
   display: none;
 }
 .startup-page .resource-source {
   font-size: 12px;
-  margin-top: 24px;
 }
-.startup-page .resource-source select,
-.startup-page .resource-source button {
-  background: #252b30;
-  color: #e7edef;
-  border: 1px solid #637078;
-  padding: 7px 12px;
+@media (max-width: 600px) {
+  .resource-source-options {
+    grid-template-columns: 1fr;
+  }
 }

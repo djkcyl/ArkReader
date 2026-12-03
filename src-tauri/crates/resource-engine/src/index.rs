@@ -63,11 +63,14 @@ pub async fn build(data: &Path, source: &Source, progress: impl Fn(&str)) -> Res
     progress(name);
     let path = source.bundle(name).await?;
     let target = data.to_owned();
-    let (routing, digest) = crate::runtime::blocking(move || {
+    let (mut routing, digest) = crate::runtime::blocking(move || {
         let raw = fs::read(path)?;
         Ok::<_, anyhow::Error>((resource_manifest::parse(&raw)?, cache_table(&target, &raw)?))
     })
     .await??;
+    for bundle in &mut routing.bundles {
+        bundle.name = crate::source::logical_bundle_name(&bundle.name);
+    }
     let mut dependencies = BTreeMap::new();
     for bundle in &routing.bundles {
         safe_path(&data.join("cache"), &bundle.name)?;
@@ -97,6 +100,7 @@ pub async fn build(data: &Path, source: &Source, progress: impl Fn(&str)) -> Res
         let route = Route {
             bundle: routing.bundles[asset.bundle_index].name.clone(),
             container: asset.path.clone(),
+            name: asset.name.clone(),
         };
         if relevant(&key) {
             routes.insert(key.clone(), route.clone());
@@ -219,8 +223,18 @@ pub async fn build(data: &Path, source: &Source, progress: impl Fn(&str)) -> Res
 pub async fn read_route(source: &Source, route: &Route) -> Result<Vec<u8>> {
     let path = source.bundle(&route.bundle).await?;
     let cancel = source.cancellation();
-    let container = route.container.clone().context("Missing table container")?;
-    crate::runtime::blocking(move || Unity::open(&[path], cancel)?.text(&container)).await?
+    let route = route.clone();
+    crate::runtime::blocking(move || {
+        let env = Unity::open(&[path], cancel)?;
+        let ids = env.routed_objects(&route)?;
+        let texts = ids
+            .into_iter()
+            .filter(|&id| env.object(id).is_ok_and(|o| o.class_id() == 49))
+            .collect::<Vec<_>>();
+        ensure!(texts.len() == 1, "Text resource is missing or ambiguous");
+        Ok(env.object(texts[0])?.read_text_bytes(128 * 1024 * 1024)?)
+    })
+    .await?
 }
 
 pub async fn read_table(data: &Path, binding: &Binding, source: &Source) -> Result<Vec<u8>> {

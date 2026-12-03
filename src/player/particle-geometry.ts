@@ -5,6 +5,23 @@
 // UI::Canvas::AlignCanvasRectTransformWithCamera (0xC4F500) puts it at z=90.
 export const EFFECT_WORLD_Z = 90,
   SCENE_CAMERA_Z = -10;
+/** Rim Texture (Add)'s shipped vertex shader evaluates the view/normal angle
+ * per vertex. Alpha comes from the rim and material, not particle COLOR.a. */
+export function particleRim(
+  position: number[],
+  normal: number[],
+  power: number,
+  camera: { x: number; y: number },
+): number {
+  const view = [
+    -camera.x / 100 - position[0],
+    -camera.y / 100 - position[1],
+    SCENE_CAMERA_Z - position[2],
+  ];
+  const length = Math.hypot(...view) * Math.hypot(...normal);
+  const cosine = length > 1e-15 ? view.reduce((sum, v, i) => sum + v * normal[i], 0) / length : 0;
+  return Math.pow(1 - Math.min(1, Math.max(0, cosine)), power);
+}
 /** UIParticle's bake camera is at (0, 0, -1000) canvas pixels. Facing billboards
  * use position minus camera, crossed with camera-up, in ParticleGeometryUtils. */
 export function uiFacingOffset(position: number[], offset: number[]): number[] {

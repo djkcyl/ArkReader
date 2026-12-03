@@ -7,6 +7,7 @@ import {
   type OperatorMetadata,
 } from './operator-filter-model';
 import './operator-filter.css';
+import { fadeDialog, cancelUiMotion } from './ui-motion';
 
 type Field = 'rarities' | 'professions' | 'positions' | 'factions';
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text = '') => {
@@ -22,6 +23,8 @@ export class OperatorFilterView {
   private current = emptyOperatorFilters();
   private draft = emptyOperatorFilters();
   private candidates: OperatorMetadata[] = [];
+  private motionGeneration = 0;
+  private closing = false;
   private preview: HTMLElement;
   private factionSearch: HTMLInputElement;
   constructor(
@@ -71,16 +74,18 @@ export class OperatorFilterView {
     this.factionSearch = this.dialog.querySelector('#faction-search')!;
     document.getElementById('app')!.append(this.dialog);
     for (const button of this.dialog.querySelectorAll<HTMLButtonElement>('[data-action=cancel]'))
-      button.onclick = () => this.dialog.close();
+      button.onclick = () => {
+        void this.close();
+      };
     this.dialog.querySelector<HTMLButtonElement>('[data-action=reset]')!.onclick = () => {
       this.draft = emptyOperatorFilters();
       this.factionSearch.value = '';
       this.refresh();
     };
-    this.dialog.querySelector<HTMLButtonElement>('[data-action=apply]')!.onclick = () => {
+    this.dialog.querySelector<HTMLButtonElement>('[data-action=apply]')!.onclick = async () => {
       this.current = normalizeOperatorFilters(this.draft, this.options!);
       this.persist();
-      this.dialog.close();
+      if (!(await this.close())) return;
       this.updateButton();
       this.onChange();
     };
@@ -102,8 +107,12 @@ export class OperatorFilterView {
           event.clientY < r.top ||
           event.clientY > r.bottom
         )
-          this.dialog.close();
+          void this.close();
       }
+    });
+    this.dialog.addEventListener('cancel', (event) => {
+      event.preventDefault();
+      void this.close();
     });
   }
   configure(options: OperatorFilterOptions | undefined) {
@@ -119,6 +128,18 @@ export class OperatorFilterView {
   }
   setVisible(visible: boolean) {
     this.button.hidden = !visible || !this.options;
+    if (!visible) void this.close(true);
+  }
+  private async close(immediate = false) {
+    if (!this.dialog.open || (this.closing && !immediate)) return false;
+    const generation = ++this.motionGeneration;
+    this.closing = true;
+    if (immediate) cancelUiMotion(this.dialog);
+    else if (!(await fadeDialog(this.dialog, false))) return false;
+    if (generation !== this.motionGeneration) return false;
+    this.dialog.close();
+    this.closing = false;
+    return true;
   }
   get activeCount() {
     return operatorFilterCount(this.current);
@@ -144,6 +165,9 @@ export class OperatorFilterView {
   }
   private open() {
     if (!this.options) return;
+    if (this.dialog.open) return;
+    this.motionGeneration++;
+    this.closing = false;
     this.draft = normalizeOperatorFilters(this.current, this.options);
     this.candidates = this.getCandidates();
     this.factionSearch.value = '';
@@ -185,6 +209,7 @@ export class OperatorFilterView {
     }
     this.refresh();
     this.dialog.showModal();
+    void fadeDialog(this.dialog, true, 0);
   }
   private choice(field: Field, id: number | string, name: string): HTMLElement {
     const label = element('label', 'filter-chip');

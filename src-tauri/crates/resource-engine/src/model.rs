@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 pub struct Route {
     pub bundle: String,
     pub container: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

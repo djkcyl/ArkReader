@@ -535,7 +535,8 @@ dialog::backdrop {
   inset: 0;
   border-style: solid;
   border-width: 0.78125cqw 0.3515625cqw;
-  border-image: url('/media/native-playback-track.png') 10 fill stretch;
+  border-image: var(--ui-media-native-playback-track, url('/media/native-playback-track.png')) 10
+    fill stretch;
   filter: brightness(0);
   pointer-events: none;
 }
@@ -543,7 +544,8 @@ dialog::backdrop {
   position: absolute;
   left: 0;
   width: 100%;
-  background: url('/media/native-playback-scrollbar.png') 0 0/100% 100%;
+  background: var(--ui-media-native-playback-scrollbar, url('/media/native-playback-scrollbar.png'))
+    0 0/100% 100%;
   filter: brightness(1);
 }
 .reader-track:is([data-native-state='highlighted'], [data-native-state='selected']) .reader-thumb {
@@ -648,7 +650,8 @@ article.reader-end .reader-end {
   inset: 0 -1.5625cqw -1.5625cqw 0;
   border-style: solid;
   border-width: 0.703125cqw 1.796875cqw 2.421875cqw 1.5625cqw;
-  border-image: url('/media/native-reader-option.png') 9 23 31 20 fill stretch;
+  border-image: var(--ui-media-native-reader-option, url('/media/native-reader-option.png')) 9 23 31
+    20 fill stretch;
   pointer-events: none;
   z-index: -1;
 }
@@ -719,7 +722,8 @@ article.reader-end .reader-end {
   height: 14.53125cqw;
   border-style: solid;
   border-width: 0 0.15625cqw 0 0.234375cqw;
-  border-image: url('/media/native-reader-gradient.png') 0 2 0 3 fill stretch;
+  border-image: var(--ui-media-native-reader-gradient, url('/media/native-reader-gradient.png')) 0 2
+    0 3 fill stretch;
 }
 .reader-gradients::before {
   top: 0;
@@ -774,7 +778,10 @@ article.reader-end .reader-end {
   top: calc(50% - 0.202523cqw);
   width: 3.90625cqw;
   height: 3.75cqw;
-  background-image: url('/media/native-reader-settings.png');
+  background-image: var(
+    --ui-media-native-reader-settings,
+    url('/media/native-reader-settings.png')
+  );
 }
 .stage.reader-active #reader-mode {
   left: 10.203125cqw;
@@ -787,7 +794,7 @@ article.reader-end .reader-end {
   top: 50%;
   width: 3.90625cqw;
   height: 3.125cqw;
-  background-image: url('/media/native-reader-exit.png');
+  background-image: var(--ui-media-native-reader-exit, url('/media/native-reader-exit.png'));
 }
 .stage.reader-active #hide {
   left: 16.578125cqw;
@@ -800,7 +807,7 @@ article.reader-end .reader-end {
   top: 50%;
   width: 4.375cqw;
   height: 4.21875cqw;
-  background-image: url('/media/native-reader-hide.png');
+  background-image: var(--ui-media-native-reader-hide, url('/media/native-reader-hide.png'));
 }
 .stage.reader-active #skip {
   left: 93.75cqw;
@@ -813,12 +820,7 @@ article.reader-end .reader-end {
   top: calc(50% + 0.234375cqw);
   width: 6.015625cqw;
   height: 2.265625cqw;
-  background-image: url('/media/native-reader-skip.png');
-}
-@font-face {
-  font-family: ArkReaderAuto;
-  src: url('/media/native-reader-auto.ttf') format('truetype');
-  font-display: swap;
+  background-image: var(--ui-media-native-reader-skip, url('/media/native-reader-skip.png'));
 }
 .stage.reader-active :is(#auto, #auto-speed) {
   padding: 0;
@@ -844,7 +846,8 @@ article.reader-end .reader-end {
   box-sizing: border-box;
   border-style: solid;
   border-width: 0 0 0 4.375cqw;
-  border-image: url('/media/native-reader-auto.png') 0 0 0 56 fill repeat stretch;
+  border-image: var(--ui-media-native-reader-auto, url('/media/native-reader-auto.png')) 0 0 0 56
+    fill repeat stretch;
   pointer-events: none;
   transition: none;
 }
@@ -884,20 +887,20 @@ article.reader-end .reader-end {
   top: 3.046875cqw;
   width: 6.5625cqw;
   height: 2.1875cqw;
-  background-image: url('/media/native-reader-speed.png');
+  background-image: var(--ui-media-native-reader-speed, url('/media/native-reader-speed.png'));
 }
 .stage.reader-active #auto-speed::after {
   left: 3.976758cqw;
   top: 3.359375cqw;
   width: 2.34375cqw;
   height: 1.5625cqw;
-  background-image: url('/media/native-reader-speed-1.png');
+  background-image: var(--ui-media-native-reader-speed-1, url('/media/native-reader-speed-1.png'));
 }
 .stage.reader-active #auto-speed[data-speed='2']::after {
-  background-image: url('/media/native-reader-speed-2.png');
+  background-image: var(--ui-media-native-reader-speed-2, url('/media/native-reader-speed-2.png'));
 }
 .stage.reader-active #auto-speed[data-speed='3']::after {
-  background-image: url('/media/native-reader-speed-3.png');
+  background-image: var(--ui-media-native-reader-speed-3, url('/media/native-reader-speed-3.png'));
 }
 .stage.reader-active
   :is(#auto, #auto-speed):is(

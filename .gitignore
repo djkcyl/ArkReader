@@ -69,6 +69,10 @@ desktop.ini
 !/docs/images/audio.jpg
 !/docs/images/android.png
 /src-tauri/crates/resource-engine/examples/
+!/src-tauri/crates/resource-engine/examples/
+/src-tauri/crates/resource-engine/examples/*
+!/src-tauri/crates/resource-engine/examples/verify_stream_audio.rs
+!/src-tauri/crates/resource-engine/examples/resource_probe.rs
 /tools/*
 !/tools/build-desktop.mjs
 !/tools/build-web.mjs
@@ -83,6 +87,8 @@ desktop.ini
 !/tools/verify-android.mjs
 !/tools/desktop-parser.ts
 !/tools/resource_refs.ts
+!/tools/verify-stream-resources.mjs
+!/tools/verify-stream-catalog.mjs
 !/tools/release-assets.mjs
 !/tools/publish-release.mjs
 !/tools/publish-web.mjs
@@ -90,3 +96,6 @@ desktop.ini
 !/tools/verify-release.mjs
 !/tools/verify-web.mjs
 !/tools/verify-native-media.js
+!/tools/verify-native-player.js
+!/tools/verify-startup-ui.mjs
+!/tools/verify-chapter-music.mjs

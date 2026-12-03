@@ -21,6 +21,8 @@ struct Message {
     headers: BTreeMap<String, String>,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    stream: bool,
 }
 static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
 static ROUTER: OnceLock<axum::Router> = OnceLock::new();
@@ -37,6 +39,10 @@ unsafe extern "C" {
         body_len: usize,
     );
     fn ark_fatal(message: *const u8, length: usize);
+    fn ark_stream_begin(id: u32, status: u32, headers: *const u8, length: usize);
+    fn ark_stream_chunk(id: u32, body: *const u8, length: usize);
+    fn ark_stream_end(id: u32, error: *const u8, length: usize);
+    fn ark_stream_ready(id: u32) -> i32;
 }
 pub fn install() {}
 fn reply(id: u32, status: u32, headers: &BTreeMap<String, String>, body: &[u8]) {
@@ -94,6 +100,37 @@ pub unsafe extern "C" fn ark_request(id: u32, data: *const u8, length: usize) {
                     .iter()
                     .map(|(k, v)| Ok((k.to_string(), v.to_str()?.to_owned())))
                     .collect::<Result<BTreeMap<_, _>>>()?;
+                if message.stream {
+                    let encoded = serde_json::to_vec(&headers)?;
+                    unsafe {
+                        ark_stream_begin(
+                            id,
+                            parts.status.as_u16().into(),
+                            encoded.as_ptr(),
+                            encoded.len(),
+                        )
+                    };
+                    let mut body = body;
+                    while let Some(frame) = body.frame().await {
+                        if let Ok(bytes) = frame?.into_data() {
+                            for chunk in bytes.chunks(65536) {
+                                loop {
+                                    let credit = unsafe { ark_stream_ready(id) };
+                                    if credit < 0 {
+                                        return Ok(());
+                                    }
+                                    if credit > 0 {
+                                        break;
+                                    }
+                                    tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+                                }
+                                unsafe { ark_stream_chunk(id, chunk.as_ptr(), chunk.len()) };
+                            }
+                        }
+                    }
+                    unsafe { ark_stream_end(id, std::ptr::null(), 0) };
+                    return Ok(());
+                }
                 let bytes = body
                     .collect()
                     .await
@@ -128,7 +165,9 @@ pub extern "C" fn ark_init() {
             let engine = Engine::new("/library".into(), "/render".into())?;
             let _ = ROUTER.set(api::router(engine.clone()));
             let _ = ENGINE.set(engine.clone());
-            engine.start(true)?;
+            if !engine.setup_required() {
+                engine.start(true)?;
+            }
         }
         RUNTIME.with(|state| *state.borrow_mut() = Some(runtime));
         unsafe {
@@ -152,6 +191,8 @@ pub extern "C" fn ark_poll() -> i32 {
     });
     i32::from(
         PENDING.load(Ordering::Relaxed) > 0
-            || ENGINE.get().is_some_and(|engine| engine.jobs.busy()),
+            || ENGINE
+                .get()
+                .is_some_and(|engine| engine.jobs.busy() || engine.memory_work_pending()),
     )
 }

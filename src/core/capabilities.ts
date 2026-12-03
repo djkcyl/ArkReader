@@ -20,6 +20,7 @@ import { interludeVector, interludeType } from '../player/interludes.ts';
 // DialogPanel._ExecuteDialog and PlaybackPanel._ExecuteDialog read only "name".
 const ignoredDialogParameters = ['fadetime', 'block', 'delay', 'Delay', 'delay9ti', 'time'];
 const unreadCharacterFields = [
+  'fadeime',
   'fadetiem',
   'fadeitme',
   'fadetim',
@@ -446,6 +447,8 @@ export const PARAMETERS: Record<string, readonly string[]> = {
   endtip: ['block'],
   glitchtween: ['slot', 'glitchto', 'duration'],
   charslot: [
+    'angle',
+    'circles',
     'glitch',
     'matname',
     'ease',
@@ -525,7 +528,18 @@ export interface CapabilityGap {
 // Literal keys present in official scripts but absent from these executors'
 // native parameter readers. In particular, Image does not read a canvas layer.
 export const unreadSceneFields: Record<string, readonly string[]> = {
-  image: ['layer', 'isblock', 'ease', 'time', 'ypos', 'xpos', 'yScaleT', 'adetime', 'fxScale'],
+  image: [
+    'layer',
+    'isblock',
+    'ease',
+    'time',
+    'ypos',
+    'xpos',
+    'yScaleT',
+    'adetime',
+    'fxScale',
+    'xscale',
+  ],
   background: ['duration', 'xscale', 'yscale', 'ysclae', 'ypos', 'time'],
   character: [
     'blok',
@@ -584,6 +598,7 @@ export const unreadSceneFields: Record<string, readonly string[]> = {
 };
 export const unreadPresentationFields: Record<string, readonly string[]> = {
   charslot: [
+    'posTo',
     'foucs',
     'duraiton',
     'grad',
@@ -602,7 +617,7 @@ export const unreadPresentationFields: Record<string, readonly string[]> = {
     'time',
     'Duration',
   ],
-  characteraction: ['delay', 'duration', 'y', 'time', 'loop'],
+  characteraction: ['delay', 'duration', 'y', 'time', 'loop', 'pwoer'],
   playsound: ['volum', 'voluyme', 'crosstime', 'delai', 'crossfade', 'y'],
   playmusic: ['crosstime', 'volu7me'],
   stopmusic: ['block', 'faddetime', 'fadeetime', 'fdetime', 'crossfade'],
@@ -878,6 +893,9 @@ export function capabilityGaps(commands: Command[]): CapabilityGap[] {
                 'avg_064_blood_falling_01',
                 'avg_spotlight_02',
                 'avg_059_purple_fire_01',
+                'avg_057_steam',
+                'avg_042_fire_01',
+                'avg_062_white_01',
               ].includes(name) &&
                 layer === 1) ||
               (['avg_042_glow_01', 'avg_042_glow_02'].includes(name) &&
@@ -1045,6 +1063,7 @@ export function capabilityGaps(commands: Command[]): CapabilityGap[] {
           'ui_cutin_mask_horizon',
           'group_interclude_square_common',
           'interlude_dialog_left',
+          'interlude_dialog_right',
         ].includes(String(c.params.maskid))
       )
         add('interlude.mask:' + c.params.maskid, '不支持此转场遮罩');
@@ -1057,7 +1076,9 @@ export function capabilityGaps(commands: Command[]): CapabilityGap[] {
         ![0, 1, 2].includes(Number(c.params.style ?? 0)) &&
         !(
           Number(c.params.style) === 3 &&
-          ['ui_cutin_mask_horizon', 'interlude_dialog_left'].includes(String(c.params.maskid)) &&
+          ['ui_cutin_mask_horizon', 'interlude_dialog_left', 'interlude_dialog_right'].includes(
+            String(c.params.maskid),
+          ) &&
           !nativeBoolean(c.params.clear ?? false)
         )
       )

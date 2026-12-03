@@ -1,15 +1,19 @@
+use crate::image_plan::ImagePlan;
 use crate::{
-    cache::{safe_path, write_atomic},
     prefab::Vec2,
     unity::{ObjectId, Unity},
 };
 use anyhow::{ensure, Context, Result};
-use image::{ImageEncoder, Rgba, RgbaImage};
+use image::{Rgba, RgbaImage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 use unity_rs_core::{
     serialized::ObjectReference,
@@ -174,15 +178,245 @@ pub enum EffectContent {
     },
 }
 
+#[derive(Clone)]
 pub struct MediaStore {
     pub directory: PathBuf,
+    resources: Arc<Mutex<BTreeMap<String, Resource>>>,
+    leases: Arc<Mutex<LeaseState>>,
+    permanent: Arc<Mutex<BTreeSet<String>>>,
+    uses: Arc<Mutex<BTreeMap<String, u64>>>,
+    sequence: Arc<AtomicU64>,
+}
+#[derive(Default)]
+struct LeaseState {
+    current: BTreeMap<String, BTreeSet<String>>,
+    retired: VecDeque<String>,
+}
+#[derive(Clone)]
+pub enum Resource {
+    Image(ImagePlan),
+    Audio(AudioSource),
+    Region(unity_rs_core::source::Region),
+    Bytes(Arc<[u8]>),
+}
+#[derive(Clone)]
+pub struct TextureSource {
+    pub sources: crate::source_set::SourceSet,
+    pub file: usize,
+    pub path: i64,
+}
+impl TextureSource {
+    pub fn load(&self) -> Result<unity_rs_core::texture::Texture2D> {
+        let studio = self.sources.load()?;
+        let object = studio
+            .object(self.file, self.path)
+            .context("Texture object missing")?;
+        Ok(read_texture2d(
+            studio.collection(),
+            &studio.collection().serialized_files()[self.file].file,
+            object.object_index(),
+            TextureReadLimits::default(),
+        )?)
+    }
+}
+#[derive(Clone)]
+pub struct AudioSource {
+    sources: crate::source_set::SourceSet,
+    file: usize,
+    path: i64,
+    streaming: Arc<Mutex<Option<unity_rs_core::source::Region>>>,
+}
+impl AudioSource {
+    pub fn cached_wave(&self) -> Option<unity_rs_core::source::Region> {
+        self.streaming.lock().unwrap().clone()
+    }
+    pub fn seekable_wave(&self) -> Result<Option<unity_rs_core::source::Region>> {
+        let mut saved = self.streaming.lock().unwrap();
+        if let Some(region) = &*saved {
+            return Ok(Some(region.clone()));
+        }
+        let clip = self.load()?;
+        if let Some(unity_rs_core::audio::DirectWavKind::Fsb5Vorbis(stream)) = clip.direct_wav {
+            let region = crate::audio_stream::vorbis_wave(clip.payload, stream)?;
+            *saved = Some(region.clone());
+            return Ok(Some(region));
+        }
+        Ok(None)
+    }
+    pub fn load(&self) -> Result<unity_rs_core::simple_assets::AudioClipAsset> {
+        let studio = self.sources.load()?;
+        Ok(studio
+            .object(self.file, self.path)
+            .context("Audio object missing")?
+            .read_audio_clip(SimpleAssetReadLimits::default())?)
+    }
 }
 impl MediaStore {
     pub fn new(path: &Path) -> Result<Self> {
-        fs::create_dir_all(path)?;
         Ok(Self {
             directory: path.to_owned(),
+            resources: Arc::new(Mutex::new(BTreeMap::new())),
+            leases: Arc::new(Mutex::new(LeaseState::default())),
+            permanent: Arc::new(Mutex::new(BTreeSet::new())),
+            uses: Arc::new(Mutex::new(BTreeMap::new())),
+            sequence: Arc::new(AtomicU64::new(0)),
         })
+    }
+    pub fn resource(&self, name: &str) -> Option<Resource> {
+        let value = self.resources.lock().unwrap().get(name).cloned();
+        if value.is_some() {
+            self.touch(name);
+        }
+        value
+    }
+    fn touch(&self, name: &str) {
+        self.uses
+            .lock()
+            .unwrap()
+            .insert(name.into(), self.sequence.fetch_add(1, Ordering::Relaxed));
+    }
+    pub fn contains(&self, name: &str) -> bool {
+        self.resources.lock().unwrap().contains_key(name)
+    }
+    pub fn names(&self) -> Vec<String> {
+        self.resources.lock().unwrap().keys().cloned().collect()
+    }
+    pub fn available(&self, value: &serde_json::Value) -> bool {
+        let mut names = Vec::new();
+        crate::artifacts::media_files(value, &mut names);
+        names
+            .iter()
+            .all(|n| self.contains(n.trim_start_matches("media/")))
+    }
+    pub fn pin(&self, names: &BTreeSet<String>) {
+        *self.permanent.lock().unwrap() = names
+            .iter()
+            .map(|n| n.trim_start_matches("media/").to_owned())
+            .collect();
+    }
+    pub fn retain(&self, id: &str, value: &serde_json::Value) {
+        let mut names = Vec::new();
+        crate::artifacts::media_files(value, &mut names);
+        if names.is_empty() {
+            return;
+        }
+        let mut leases = self.leases.lock().unwrap();
+        if leases.retired.iter().any(|old| old == id) {
+            return;
+        }
+        leases.current.insert(
+            id.into(),
+            names
+                .into_iter()
+                .map(|n| n.trim_start_matches("media/").to_owned())
+                .collect(),
+        );
+    }
+    pub fn release(&self, id: &str) {
+        let mut leases = self.leases.lock().unwrap();
+        leases.current.remove(id);
+        if !leases.retired.iter().any(|old| old == id) {
+            leases.retired.push_back(id.into());
+        }
+        while leases.retired.len() > 4096 {
+            leases.retired.pop_front();
+        }
+    }
+    pub fn lease_ids(&self) -> Vec<String> {
+        self.leases
+            .lock()
+            .unwrap()
+            .current
+            .keys()
+            .cloned()
+            .collect()
+    }
+    pub fn has_lease(&self, id: &str) -> bool {
+        self.leases.lock().unwrap().current.contains_key(id)
+    }
+    pub fn trim(&self) {
+        self.sweep(true);
+    }
+    pub fn clear_cached_indexes(&self) {
+        self.sweep(false);
+        crate::source_set::release_idle();
+        crate::unity_bundle::release_idle();
+    }
+    fn sweep(&self, cache_indexes: bool) {
+        let mut keep = self.permanent.lock().unwrap().clone();
+        let leases = self.leases.lock().unwrap();
+        for files in leases.current.values() {
+            keep.extend(files.iter().cloned());
+        }
+        drop(leases);
+        let uses = self.uses.lock().unwrap().clone();
+        let mut resources = self.resources.lock().unwrap();
+        for (name, resource) in resources.iter() {
+            if !keep.contains(name) {
+                if let Resource::Audio(audio) = resource {
+                    *audio.streaming.lock().unwrap() = None;
+                }
+            }
+        }
+        // Re-entry reuses bounded source/scene indexes, never RGBA or PCM.
+        let mut candidates = resources
+            .iter()
+            .filter(|(name, _)| !keep.contains(*name))
+            .filter_map(|(name, resource)| {
+                let bytes = match resource {
+                    Resource::Image(p) => p.metadata_bytes,
+                    Resource::Audio(p) => p.sources.metadata_bytes + 128,
+                    Resource::Bytes(b) if name.ends_with(".json") => b.len(),
+                    _ => return None,
+                };
+                Some((uses.get(name).copied().unwrap_or(0), name.clone(), bytes))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|(used, _, _)| std::cmp::Reverse(*used));
+        let mut retained = 0;
+        for (_, name, bytes) in candidates {
+            if cache_indexes && retained + bytes <= 32 * 1024 * 1024 {
+                retained += bytes;
+                keep.insert(name);
+            }
+        }
+        resources.retain(|name, _| keep.contains(name));
+        let names = resources.keys().cloned().collect::<BTreeSet<_>>();
+        drop(resources);
+        self.uses
+            .lock()
+            .unwrap()
+            .retain(|name, _| names.contains(name));
+        // Live requests own their sources. Drop cache ownership even when a
+        // different scene or home music still has a lease.
+        crate::source_set::release_idle();
+        crate::unity_bundle::release_idle();
+    }
+    pub fn memory(&self) -> serde_json::Value {
+        let resources = self.resources.lock().unwrap();
+        serde_json::json!({"handles":resources.len(),"residentEncodedBytes":resources.values().map(|r|if let Resource::Bytes(b)=r{b.len()}else{0}).sum::<usize>(),"bundleBlockBytes":crate::unity_bundle::cached_bytes(),"leases":self.leases.lock().unwrap().current.len(),"runtimeMediaFiles":std::fs::read_dir(&self.directory).map(|entries|entries.count()).unwrap_or(0)})
+    }
+    pub fn register(&self, name: String, resource: Resource) -> Result<String> {
+        crate::cache::resource_path(&name)?;
+        let hashed = name
+            .split('.')
+            .next()
+            .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()));
+        let mut resources = self.resources.lock().unwrap();
+        if hashed && !matches!(resource, Resource::Region(_)) {
+            resources.entry(name.clone()).or_insert(resource);
+        } else {
+            resources.insert(name.clone(), resource);
+        }
+        drop(resources);
+        self.touch(&name);
+        Ok(format!("/media/{name}"))
+    }
+    pub fn metadata(&self, name: &str) -> Result<Vec<u8>> {
+        match self.resource(name).context("Missing resource metadata")? {
+            Resource::Bytes(b) => Ok(b.to_vec()),
+            _ => anyhow::bail!("Resource is not metadata"),
+        }
     }
     pub fn bytes(&self, data: &[u8], extension: &str) -> Result<String> {
         ensure!(
@@ -191,61 +425,28 @@ impl MediaStore {
         );
         let digest = format!("{:x}", Sha256::digest(data));
         let name = format!("{digest}.{extension}");
-        let path = self.directory.join(&name);
-        if !path.exists() {
-            write_atomic(&path, data)?;
-        }
-        Ok(format!("/media/{name}"))
+        self.register(name, Resource::Bytes(Arc::from(data)))
     }
     pub fn named(&self, name: &str, data: &[u8]) -> Result<String> {
-        write_atomic(&safe_path(&self.directory, name)?, data)?;
-        Ok(format!("/media/{name}"))
+        self.register(name.into(), Resource::Bytes(Arc::from(data)))
     }
-    pub fn image(&self, image: &RgbaImage) -> Result<ImageFile> {
-        let mut bytes = Vec::new();
-        image::codecs::png::PngEncoder::new_with_quality(
-            &mut bytes,
-            image::codecs::png::CompressionType::Fast,
-            image::codecs::png::FilterType::Adaptive,
-        )
-        .write_image(
-            image.as_raw(),
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        )?;
+    pub fn image(&self, image: &ImagePlan) -> Result<ImageFile> {
         Ok(ImageFile {
-            url: self.bytes(&bytes, "png")?,
+            url: self.register(format!("{}.png", image.key), Resource::Image(image.clone()))?,
             width: image.width(),
             height: image.height(),
         })
     }
-    pub fn named_image(&self, name: &str, image: &RgbaImage) -> Result<String> {
-        let mut bytes = Vec::new();
-        image::codecs::png::PngEncoder::new_with_quality(
-            &mut bytes,
-            image::codecs::png::CompressionType::Fast,
-            image::codecs::png::FilterType::Adaptive,
-        )
-        .write_image(
-            image.as_raw(),
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        )?;
-        self.named(name, &bytes)
+    pub fn named_image(&self, name: &str, image: &ImagePlan) -> Result<String> {
+        self.register(name.into(), Resource::Image(image.clone()))
     }
 
-    pub fn webp(&self, image: &RgbaImage) -> Result<ImageFile> {
-        let mut bytes = Vec::new();
-        image::codecs::webp::WebPEncoder::new_lossless(&mut bytes).write_image(
-            image.as_raw(),
-            image.width(),
-            image.height(),
-            image::ExtendedColorType::Rgba8,
-        )?;
+    pub fn webp(&self, image: &ImagePlan) -> Result<ImageFile> {
         Ok(ImageFile {
-            url: self.bytes(&bytes, "webp")?,
+            url: self.register(
+                format!("{}.webp", image.key),
+                Resource::Image(image.clone()),
+            )?,
             width: image.width(),
             height: image.height(),
         })
@@ -254,41 +455,49 @@ impl MediaStore {
         let clip = env
             .object(id)?
             .read_audio_clip(SimpleAssetReadLimits::default())?;
-        let kind = clip
-            .direct_wav
+        clip.direct_wav
             .context("Unsupported official audio codec")?;
-        let mut output = Vec::new();
-        unity_rs_core::audio::write_direct_wav(
-            &clip.payload,
-            kind,
-            256 * 1024 * 1024,
-            &mut output,
-        )?;
+        let key = crate::artifacts::fingerprint(&("audio", &env.sources.key, id.file, id.path))?;
         Ok(Asset::Audio {
-            url: self.bytes(&output, "wav")?,
+            url: self.register(
+                format!("{key}.wav"),
+                Resource::Audio(AudioSource {
+                    sources: env.sources.clone(),
+                    file: id.file,
+                    path: id.path,
+                    streaming: Arc::new(Mutex::new(None)),
+                }),
+            )?,
         })
     }
     pub fn font(&self, env: &Unity, id: ObjectId, name: Option<&str>) -> Result<String> {
         let font = env
             .object(id)?
             .read_font(SimpleAssetReadLimits::default())?;
-        let bytes = font.payload.read_to_vec(32 * 1024 * 1024)?;
-        ensure!(!bytes.is_empty(), "Official font is empty");
-        name.map_or_else(
-            || self.bytes(&bytes, "otf"),
-            |name| self.named(name, &bytes),
+        ensure!(!font.payload.is_empty(), "Official font is empty");
+        let key = crate::artifacts::fingerprint(&("font", &env.sources.key, id.file, id.path))?;
+        self.register(
+            name.map(str::to_owned)
+                .unwrap_or_else(|| format!("{key}.otf")),
+            Resource::Region(font.payload),
         )
     }
-    pub fn image_asset(&self, image: &RgbaImage, sprite: Option<&Sprite>) -> Result<ImageAsset> {
+    pub fn image_asset(&self, image: &ImagePlan, sprite: Option<&Sprite>) -> Result<ImageAsset> {
         let mut result = ImageAsset::new(self.image(image)?);
         if let Some(sprite) = sprite {
             result.sprite = Some(sprite_metadata(sprite));
         }
         Ok(result)
     }
+    pub fn ui_sprite_asset(&self, image: &ImagePlan, sprite: &Sprite) -> Result<ImageAsset> {
+        let mut asset = self.image_asset(image, Some(sprite))?;
+        let b = sprite.border;
+        asset.border = Some([b.x.into(), b.y.into(), b.z.into(), b.w.into()]);
+        Ok(asset)
+    }
 }
 
-pub fn texture(env: &Unity, id: ObjectId) -> Result<RgbaImage> {
+pub fn texture(env: &Unity, id: ObjectId) -> Result<ImagePlan> {
     let object = env.object(id)?;
     let collection = env.studio.collection();
     let source = read_texture2d(
@@ -297,21 +506,42 @@ pub fn texture(env: &Unity, id: ObjectId) -> Result<RgbaImage> {
         object.object_index(),
         TextureReadLimits::default(),
     )?;
-    let rgba = source.decode_mip_rgba8(0, TextureReadLimits::default())?;
-    let mut image = RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels)
-        .context("Invalid decoded texture dimensions")?;
-    image::imageops::flip_vertical_in_place(&mut image);
-    if source.format == TextureFormat::ALPHA8 {
-        alpha_only_color(&mut image);
+    let eligible = source.image_count == 1
+        && source.mips_stripped == 0
+        && matches!(source.format.0, 10 | 12 | 34 | 45..=59);
+    let source_ref = TextureSource {
+        sources: env.sources.clone(),
+        file: id.file,
+        path: id.path,
+    };
+    let deferred = source_ref.clone();
+    let mut plan = ImagePlan::new(
+        &("texture", &env.sources.key, id.file, id.path),
+        source.width,
+        source.height,
+        move || {
+            let source = deferred.load()?;
+            let rgba = source.decode_mip_rgba8(0, TextureReadLimits::default())?;
+            let mut image = RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels)
+                .context("Invalid decoded texture dimensions")?;
+            image::imageops::flip_vertical_in_place(&mut image);
+            if source.format == TextureFormat::ALPHA8 {
+                alpha_only_color(&mut image);
+            }
+            Ok(image)
+        },
+    )?;
+    if eligible {
+        plan.compressed = Some(source_ref);
     }
-    Ok(image)
+    plan.metadata_bytes += env.sources.metadata_bytes;
+    Ok(plan)
 }
-pub fn sprite(env: &Unity, id: ObjectId) -> Result<(RgbaImage, Sprite)> {
+pub fn sprite(env: &Unity, id: ObjectId) -> Result<(ImagePlan, Sprite)> {
     let object = env.object(id)?;
     let metadata = object.read_sprite(SpriteReadLimits::default())?;
-    let rgba = object.decode_sprite(SpriteReadLimits::default(), TextureReadLimits::default())?;
-    let mut image = RgbaImage::from_raw(rgba.width, rgba.height, rgba.pixels)
-        .context("Invalid decoded sprite dimensions")?;
+    let sources = env.sources.clone();
+    let mut black = false;
     let pointer = metadata.render_data.texture;
     if let Some(texture) = env.reference(
         id,
@@ -329,10 +559,66 @@ pub fn sprite(env: &Unity, id: ObjectId) -> Result<(RgbaImage, Sprite)> {
             TextureReadLimits::default(),
         )?;
         if source.format == TextureFormat::ALPHA8 {
-            alpha_only_color(&mut image);
+            black = true;
         }
     }
+    let image = sprite_plan(&sources, id.file, &metadata, black)?;
     Ok((image, metadata))
+}
+
+pub fn sprite_plan(
+    sources: &crate::source_set::SourceSet,
+    file: usize,
+    sprite: &Sprite,
+    black: bool,
+) -> Result<ImagePlan> {
+    // Atlas variants can override the authored rect. Ask the verified decoder
+    // for their dimensions; retain only the recipe, never the decoded page.
+    let (width, height) = if !sprite.sprite_atlas.is_null()
+        || (sprite.render_data_key.is_some() && sources.has_atlas)
+    {
+        let studio = sources.load()?;
+        let p = unity_rs_core::sprite::decode_sprite_rgba8_by_file_index(
+            studio.collection(),
+            file,
+            sprite,
+            SpriteReadLimits::default(),
+            TextureReadLimits::default(),
+        )?;
+        (p.width, p.height)
+    } else {
+        let r = sprite.render_data.texture_rect;
+        let w = ((r.x + r.width).ceil() - r.x.floor()) as u32;
+        let h = ((r.y + r.height).ceil() - r.y.floor()) as u32;
+        if sprite.render_data.settings.packed && sprite.render_data.settings.packing_rotation == 4 {
+            (h, w)
+        } else {
+            (w, h)
+        }
+    };
+    let key = ("sprite", &sources.key, file, format!("{sprite:?}"), black);
+    let mut plan = ImagePlan::new(&key, width, height, {
+        let sources = sources.clone();
+        let sprite = sprite.clone();
+        move || {
+            let studio = sources.load()?;
+            let p = unity_rs_core::sprite::decode_sprite_rgba8_by_file_index(
+                studio.collection(),
+                file,
+                &sprite,
+                SpriteReadLimits::default(),
+                TextureReadLimits::default(),
+            )?;
+            let mut image = RgbaImage::from_raw(p.width, p.height, p.pixels)
+                .context("Invalid sprite dimensions")?;
+            if black {
+                alpha_only_color(&mut image)
+            }
+            Ok(image)
+        }
+    })?;
+    plan.metadata_bytes += sources.metadata_bytes;
+    Ok(plan)
 }
 
 fn alpha_only_color(image: &mut RgbaImage) {
@@ -448,3 +734,7 @@ pub fn replace_face(body: &RgbaImage, face: &RgbaImage, rect: Rect) -> Result<Rg
     }
     Ok(result)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/media-lifetime.rs"]
+mod lifetime_tests;

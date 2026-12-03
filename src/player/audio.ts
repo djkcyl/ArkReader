@@ -1,9 +1,17 @@
 import type { Pack, AudioPort } from './runtime';
+import {
+  audioInfo,
+  StreamAudioClip,
+  prepareStreamAudio,
+  clipSource,
+  type AudioClip,
+  type ClipSource,
+} from './stream-audio';
 
 type Envelope = { from: number; to: number; start: number; end: number; stop: boolean };
 type Track = {
   gain: GainNode;
-  sources: AudioBufferSourceNode[];
+  sources: ClipSource[];
   key?: string;
   level: number;
   envelope?: Envelope;
@@ -15,7 +23,7 @@ const clampVolume = (v: number) => Math.max(0, Math.min(1, v));
 export class StoryAudio implements AudioPort {
   readonly context: AudioContext;
   readonly master: GainNode;
-  readonly buffers = new Map<string, AudioBuffer>();
+  readonly buffers = new Map<string, AudioClip>();
   private bgm: Track[] = [];
   private sounds = new Map<string, Track>();
   private all = new Set<Track>();
@@ -39,14 +47,46 @@ export class StoryAudio implements AudioPort {
       return [];
     });
     const total = assets.length;
+    let cursor = 0,
+      reserved = 0;
+    const loaded = new Map<string, Promise<AudioClip>>();
     await Promise.all(
-      assets.map(async ({ key, url, label }) => {
-        progress?.(done, total, '读取音频 · ' + label);
-        const response = await fetch(url, { signal });
-        if (!response.ok) throw new Error(`音频加载失败：${label}`);
-        const decoded = await this.context.decodeAudioData(await response.arrayBuffer());
-        if (!this.closing && !signal?.aborted) this.buffers.set(key, decoded);
-        if (!signal?.aborted) progress?.(++done, total, '已解码音频 · ' + label);
+      Array.from({ length: Math.min(4, total) }, async () => {
+        for (;;) {
+          signal?.throwIfAborted();
+          const item = assets[cursor++];
+          if (!item) return;
+          const { key, url, label } = item;
+          progress?.(done, total, '读取音频 · ' + label);
+          let task = loaded.get(url);
+          if (!task) {
+            task = (async () => {
+              const info = await audioInfo(url, signal);
+              const bytes = info.frames * info.channels * 4;
+              if (bytes > 2 * 1024 * 1024 || reserved + bytes > 64 * 1024 * 1024) {
+                const clip = new StreamAudioClip(url, info);
+                try {
+                  await Promise.all([prepareStreamAudio(this.context), clip.prepare(signal)]);
+                  if (this.closing || signal?.aborted)
+                    throw new DOMException('音频已取消', 'AbortError');
+                  return clip;
+                } catch (error) {
+                  clip.dispose();
+                  throw error;
+                }
+              }
+              reserved += bytes;
+              const response = await fetch(url, { signal });
+              if (!response.ok) throw Error(`音频加载失败：${label}`);
+              return this.context.decodeAudioData(await response.arrayBuffer());
+            })();
+            loaded.set(url, task);
+          }
+          const decoded = await task;
+          if (!this.closing && !signal?.aborted) this.buffers.set(key, decoded);
+          else if (decoded instanceof StreamAudioClip) decoded.dispose();
+          if (!signal?.aborted) progress?.(++done, total, '已解码音频 · ' + label);
+        }
       }),
     );
   }
@@ -67,8 +107,7 @@ export class StoryAudio implements AudioPort {
   private source(key: string, track: Track, at: number, loop = false, offset = 0): void {
     const buffer = this.buffers.get(key);
     if (!buffer) throw new Error(`音频未解码 ${key}`);
-    const source = this.context.createBufferSource();
-    source.buffer = buffer;
+    const source = clipSource(this.context, buffer);
     source.loop = loop;
     source.connect(track.gain);
     source.start(at, offset);
@@ -211,12 +250,13 @@ export class StoryAudio implements AudioPort {
         Math.max(0, offset - introDuration) % this.buffers.get(loop)!.duration,
       );
   }
-  stopMusic(fade: number): void {
-    for (const track of [...this.bgm]) this.retire(track, fade);
+  stopMusic(fade: number, delay = 0): void {
+    const at = this.context.currentTime + Math.max(0, delay);
+    for (const track of [...this.bgm]) this.retire(track, fade, at);
   }
-  musicVolume(volume: number, fade: number): void {
+  musicVolume(volume: number, fade: number, delay = 0): void {
     const track = this.current(this.bgm.at(-1));
-    if (track) this.ramp(track, volume, fade);
+    if (track) this.ramp(track, volume, fade, false, this.context.currentTime + Math.max(0, delay));
   }
   soundVolume(channel: string, volume: number, fade: number): void {
     const track = this.current(this.sounds.get(channel));
@@ -264,6 +304,7 @@ export class StoryAudio implements AudioPort {
       for (const track of [...this.all]) this.retire(track);
       this.sounds.clear();
       this.bgm = [];
+      for (const clip of this.buffers.values()) if (clip instanceof StreamAudioClip) clip.dispose();
       this.buffers.clear();
       this.master.disconnect();
       this.closing = this.context.close();

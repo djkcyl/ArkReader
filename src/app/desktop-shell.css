@@ -255,6 +255,27 @@ body.desktop-app:not([data-desktop-page='library']) #app > footer {
 .desktop-card .cache-policy-effect {
   margin: 10px 0 0;
 }
+.resource-cleanup-main,
+.resource-cleanup-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+  align-items: center;
+  gap: 18px 32px;
+}
+.resource-cleanup-main > div {
+  min-width: 0;
+}
+.resource-cleanup-footer {
+  border-top: 1px solid #c4cbcf;
+  margin-top: 22px;
+  padding-top: 20px;
+}
+.desktop-page .resource-cleanup-footer p {
+  margin: 0;
+}
+.resource-cleanup button {
+  width: 100%;
+}
 .desktop-page .desktop-path {
   padding: 12px 14px;
   background: #e9eef0;
@@ -334,6 +355,11 @@ body.desktop-app.playing footer {
   }
 }
 @media (max-width: 700px) {
+  .resource-cleanup-main,
+  .resource-cleanup-footer {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
   body.desktop-app {
     --rail: 56px;
   }

@@ -6,6 +6,8 @@ let module, storage;
 let scheduled = false,
   stopped = false;
 const pending = [];
+const streams = new Map();
+let streamSequence = 0x40000000;
 // Emscripten's window postMessage scheduler is not valid in a dedicated worker.
 const immediate = new MessageChannel(),
   callbacks = new Map();
@@ -52,6 +54,19 @@ self.onmessage = async ({ data }) => {
         self.postMessage({ type: 'fatal', message: String(message) });
       };
       module.arkReply = async (id, status, headers, body) => {
+        id >>>= 0;
+        const stream = streams.get(id);
+        if (stream) {
+          stream.port.postMessage(
+            stream.started
+              ? { type: 'end', error: new TextDecoder().decode(body) }
+              : { status, headers, body },
+            stream.started ? [] : [body.buffer],
+          );
+          stream.port.close();
+          streams.delete(id);
+          return;
+        }
         try {
           await storage.flush();
           self.postMessage({ type: 'response', id, status, headers, body }, [body.buffer]);
@@ -66,6 +81,35 @@ self.onmessage = async ({ data }) => {
             ),
           });
         }
+      };
+      module.arkStreamBegin = (id, status, headers) => {
+        id >>>= 0;
+        const stream = streams.get(id);
+        if (!stream) return;
+        stream.started = true;
+        stream.port.postMessage({ type: 'begin', status, headers });
+      };
+      module.arkStreamReady = (id) => {
+        id >>>= 0;
+        const stream = streams.get(id);
+        if (!stream) return -1;
+        if (stream.credit > 0) {
+          stream.credit--;
+          return 1;
+        }
+        return 0;
+      };
+      module.arkStreamChunk = (id, body) => {
+        id >>>= 0;
+        streams.get(id)?.port.postMessage({ type: 'chunk', body }, [body.buffer]);
+      };
+      module.arkStreamEnd = (id, error) => {
+        id >>>= 0;
+        const stream = streams.get(id);
+        if (!stream) return;
+        stream.port.postMessage({ type: 'end', error });
+        stream.port.close();
+        streams.delete(id);
       };
       module.arkReady = () => {
         self.postMessage({ type: 'ready' });
@@ -85,6 +129,22 @@ self.onmessage = async ({ data }) => {
   send(data);
 };
 function send(data) {
+  if (data.type === 'stream') {
+    const id = ++streamSequence,
+      stream = { port: data.port, credit: 0, started: false };
+    streams.set(id, stream);
+    stream.port.onmessage = ({ data }) => {
+      if (data.type === 'pull') {
+        stream.credit = Math.min(2, stream.credit + 1);
+        pump();
+      } else if (data.type === 'cancel') {
+        streams.delete(id);
+        stream.port.close();
+        pump();
+      }
+    };
+    data = { type: 'request', id, request: { ...data.request, stream: true } };
+  }
   if (data.type === 'playing') {
     module._ark_playing(data.playing ? 1 : 0);
     return;

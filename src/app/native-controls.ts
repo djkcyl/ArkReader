@@ -2,14 +2,20 @@ import { loadWidgetProfile, type Graphic, type WidgetProfile } from '../player/n
 import { playerMediaUrl } from '../player/resource-urls';
 import { stagePoint } from '../player/stage-geometry';
 import { mountScrollbars } from './scrollbars';
+import { PopupMotion } from './popup-motion';
 import './native-controls.css';
 import './native-application.css';
+import { sharedUiTask, sharedUiJson, sharedUiImage, sharedUiFont } from './ui-resources';
 
 interface Control {
   input: HTMLInputElement | HTMLSelectElement;
   sync(): void;
   dispose(): void;
 }
+const applicationSurfaces =
+  ':is(#intro,.desktop-page,#operator-filter-dialog,#app-loading,#home-music-panel,.playback-heading,#version-notice,#script-panel,#seek-overlay)';
+const authoredControl = (input: Element) =>
+  !!input.closest('.native-catalog-host,.native-dialog,.native-settings');
 const controls = new WeakMap<Element, Control>();
 export function syncApplicationControl(input: Element): void {
   controls.get(input)?.sync();
@@ -214,6 +220,9 @@ class AppRange implements Control {
     window.removeEventListener('blur', this.release);
     this.input.removeEventListener('input', this.sync);
     this.input.removeEventListener('change', this.sync);
+    this.input.classList.remove('ark-range-input');
+    if (this.root.contains(this.input)) this.root.replaceWith(this.input);
+    else this.root.remove();
   }
 }
 
@@ -272,11 +281,17 @@ class AppSwitch implements Control {
   };
   dispose(): void {
     this.input.removeEventListener('change', this.sync);
+    this.input.classList.remove('ark-switch-input');
+    this.input.removeAttribute('role');
+    if (this.root.contains(this.input)) this.root.replaceWith(this.input);
+    else this.root.remove();
   }
 }
 
 let selectId = 0;
 class AppSelect implements Control {
+  private popup: PopupMotion;
+  private originalTabIndex: string | null;
   private root = document.createElement('span');
   private button = document.createElement('button');
   private list = document.createElement('div');
@@ -287,6 +302,7 @@ class AppSelect implements Control {
   private search = '';
   private searchedAt = 0;
   constructor(readonly input: HTMLSelectElement) {
+    this.originalTabIndex = input.getAttribute('tabindex');
     this.root.className = 'ark-select';
     input.before(this.root);
     input.classList.add('ark-select-source');
@@ -303,7 +319,7 @@ class AppSelect implements Control {
     this.button.setAttribute('aria-label', label);
     this.list.id = `ark-select-${++selectId}`;
     this.list.className = 'ark-select-options';
-    if (this.supportsPopover) this.list.setAttribute('popover', 'auto');
+    if (this.supportsPopover) this.list.setAttribute('popover', 'manual');
     else this.list.hidden = true;
     this.list.setAttribute('role', 'listbox');
     this.list.setAttribute('aria-label', label);
@@ -311,6 +327,17 @@ class AppSelect implements Control {
     this.button.append(this.label, span('ark-select-arrow'));
     this.root.append(input, this.button);
     (this.supportsPopover ? this.root : document.body).append(this.list);
+    this.popup = new PopupMotion(
+      this.list,
+      () => {
+        if (this.supportsPopover) this.list.showPopover();
+        else this.list.hidden = false;
+      },
+      () => {
+        if (this.supportsPopover && this.list.matches(':popover-open')) this.list.hidePopover();
+        else this.list.hidden = true;
+      },
+    );
     this.button.onclick = (event) => {
       event.preventDefault();
       this.open ? this.close() : this.show();
@@ -318,8 +345,7 @@ class AppSelect implements Control {
     this.button.onkeydown = (event) => {
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
         event.preventDefault();
-        this.show();
-        this.move(
+        this.show(
           event.key === 'End'
             ? this.options.length - 1
             : event.key === 'Home'
@@ -366,13 +392,13 @@ class AppSelect implements Control {
     this.sync();
   }
   private get open(): boolean {
-    return this.supportsPopover ? this.list.matches(':popover-open') : !this.list.hidden;
+    return this.popup.visible;
   }
   private closeOutside = (event: PointerEvent): void => {
     if (
-      !this.supportsPopover &&
       !this.list.contains(event.target as Node) &&
-      !this.button.contains(event.target as Node)
+      !this.button.contains(event.target as Node) &&
+      !(event.target as Element).closest?.('.app-scrollbar')
     )
       this.close();
   };
@@ -380,11 +406,8 @@ class AppSelect implements Control {
   private closeOnScroll = (e: Event) => {
     if (!this.list.contains(e.target as Node)) this.close();
   };
-  private close(focus = false): void {
-    if (this.open) {
-      if (this.supportsPopover) this.list.hidePopover();
-      else this.list.hidden = true;
-    }
+  private close(focus = false, immediate = false): void {
+    void this.popup.hide(immediate);
     this.button.setAttribute('aria-expanded', 'false');
     if (focus) this.button.focus();
   }
@@ -410,7 +433,7 @@ class AppSelect implements Control {
       });
     this.list.replaceChildren(...this.options);
   }
-  private show(): void {
+  private show(focusIndex?: number): void {
     this.sync();
     if (this.input.disabled || this.open) return;
     this.populate();
@@ -427,15 +450,17 @@ class AppSelect implements Control {
         : 'auto';
     this.list.style.bottom =
       this.list.style.top === 'auto' ? `${innerHeight - box.top + 4}px` : 'auto';
-    if (this.supportsPopover) this.list.showPopover();
-    else this.list.hidden = false;
+    void this.popup.show().then((shown) => {
+      if (shown)
+        this.move(
+          focusIndex ??
+            Math.max(
+              0,
+              this.options.findIndex((b) => b.getAttribute('aria-selected') === 'true'),
+            ),
+        );
+    });
     this.button.setAttribute('aria-expanded', 'true');
-    this.move(
-      Math.max(
-        0,
-        this.options.findIndex((b) => b.getAttribute('aria-selected') === 'true'),
-      ),
-    );
   }
   private move(index: number): void {
     const enabled = this.options.filter((b) => !b.disabled);
@@ -474,67 +499,80 @@ class AppSelect implements Control {
     if (this.open) this.populate();
   };
   dispose(): void {
-    this.close();
+    this.close(false, true);
     this.observer.disconnect();
     this.input.removeEventListener('change', this.sync);
     window.removeEventListener('resize', this.closeOnLayout);
     document.removeEventListener('scroll', this.closeOnScroll, true);
     document.removeEventListener('pointerdown', this.closeOutside, true);
     if (!this.supportsPopover) this.list.remove();
+    this.input.classList.remove('ark-select-source');
+    this.input.removeAttribute('aria-hidden');
+    if (this.originalTabIndex === null) this.input.removeAttribute('tabindex');
+    else this.input.setAttribute('tabindex', this.originalTabIndex);
+    if (this.root.contains(this.input)) this.root.replaceWith(this.input);
+    else this.root.remove();
   }
 }
 
+export function prepareApplicationControls(signal?: AbortSignal) {
+  return sharedUiTask(
+    'application-controls',
+    async (signal) => {
+      const [profile, application] = await Promise.all([
+        loadWidgetProfile(signal),
+        sharedUiJson<
+          Record<string, { sprite: string; border: number[]; width: number; height: number }>
+        >('native-app-widgets.json', signal),
+      ]);
+      const images = Object.entries(application).map(async ([role, g]) => {
+        const img = await sharedUiImage(g.sprite, signal);
+        signal.throwIfAborted();
+        document.documentElement.style.setProperty(`--ark-${role}`, `url("${img.src}")`);
+        if (role === 'back') buttonFace(role, img);
+        if (g.border.some((n) => n > 0))
+          document.documentElement.style.setProperty(
+            `--ark-${role}-slice`,
+            [g.border[3], g.border[2], g.border[1], g.border[0]].join(' '),
+          );
+      });
+      const buttonImages = Object.entries({
+        action: profile.settings.action.background.sprite!,
+        'tab-off': profile.settings.tabs.game.off.background.sprite!,
+        'tab-on': profile.settings.tabs.game.on.background.sprite!,
+        primary: profile.dialogs.judge.controls.confirm.background.sprite!,
+      }).map(async ([role, file]) => {
+        const image = await sharedUiImage(file, signal);
+        signal.throwIfAborted();
+        buttonFace(role, image);
+        document.documentElement.style.setProperty(`--ark-${role}-image`, `url("${image.src}")`);
+      });
+      await Promise.all([
+        ...images,
+        ...buttonImages,
+        sharedUiFont('ArkNative', 'native-dialog.ttf', signal),
+        sharedUiFont('ArkReaderAuto', 'native-reader-auto.ttf', signal),
+      ]);
+      return profile;
+    },
+    signal,
+  );
+}
+
 export async function mountApplicationControls(): Promise<void> {
-  const [profile, response] = await Promise.all([
-    loadWidgetProfile(new AbortController().signal),
-    fetch(playerMediaUrl('native-app-widgets.json')),
-  ]);
-  if (!response.ok) throw new Error('应用界面资源未能加载');
-  const application = (await response.json()) as Record<
-    string,
-    { sprite: string; border: number[]; width: number; height: number }
-  >;
-  const images = Object.entries(application).map(async ([role, g]) => {
-    const img = new Image();
-    img.src = playerMediaUrl(g.sprite);
-    await img.decode();
-    document.documentElement.style.setProperty(`--ark-${role}`, `url("${img.src}")`);
-    if (role === 'back') buttonFace(role, img);
-    if (g.border.some((n) => n > 0))
-      document.documentElement.style.setProperty(
-        `--ark-${role}-slice`,
-        [g.border[3], g.border[2], g.border[1], g.border[0]].join(' '),
-      );
-  });
-  const buttonImages = Object.entries({
-    action: profile.settings.action.background.sprite!,
-    'tab-off': profile.settings.tabs.game.off.background.sprite!,
-    'tab-on': profile.settings.tabs.game.on.background.sprite!,
-    primary: profile.dialogs.judge.controls.confirm.background.sprite!,
-  }).map(async ([role, file]) => {
-    const image = new Image();
-    image.src = playerMediaUrl(file);
-    await image.decode();
-    buttonFace(role, image);
-    document.documentElement.style.setProperty(`--ark-${role}-image`, `url("${image.src}")`);
-  });
-  const font = new FontFace('ArkNative', `url("${playerMediaUrl('native-dialog.ttf')}")`);
-  await Promise.all([
-    ...images,
-    ...buttonImages,
-    font.load().then((loaded) => document.fonts.add(loaded)),
-  ]);
+  const profile = await prepareApplicationControls();
   const known = new Set<Control>();
   const scan = () => {
     for (const control of known)
       if (!control.input.isConnected) {
         control.dispose();
+        controls.delete(control.input);
         known.delete(control);
       }
     for (const input of document.querySelectorAll<HTMLInputElement>(
-      '#desktop-audio input[type=range],#home-music-volume,#playback-seek,#home-music-enabled',
+      `${applicationSurfaces} input[type=range],#playback-seek,${applicationSurfaces} :is(.home-music-switch,.resource-history-option) input[type=checkbox]`,
     )) {
-      if (controls.has(input)) continue;
+      if (controls.has(input) || authoredControl(input)) continue;
       const control: Control =
         input.type === 'range'
           ? new AppRange(input, profile.volume)
@@ -543,30 +581,50 @@ export async function mountApplicationControls(): Promise<void> {
       known.add(control);
     }
     for (const input of document.querySelectorAll<HTMLSelectElement>(
-      '#intro select,.desktop-page select',
+      `${applicationSurfaces} select`,
     )) {
-      if (controls.has(input)) continue;
+      if (controls.has(input) || authoredControl(input)) continue;
       const control = new AppSelect(input);
       controls.set(input, control);
       known.add(control);
     }
+    for (const input of document.querySelectorAll<HTMLInputElement>(
+      `${applicationSurfaces} input:is([type=checkbox],[type=radio])`,
+    )) {
+      if (
+        controls.has(input) ||
+        authoredControl(input) ||
+        input.closest('.filter-chip,.home-music-track')
+      )
+        continue;
+      input.classList.add('ark-choice-input');
+    }
+    for (const input of document.querySelectorAll<HTMLInputElement>(
+      `${applicationSurfaces} input:is(:not([type]),[type=text],[type=search],[type=number])`,
+    )) {
+      if (!authoredControl(input)) input.classList.add('ark-input');
+    }
     for (const button of document.querySelectorAll<HTMLButtonElement>(
-      '#intro button,.desktop-page button,#operator-filter-dialog button,#app-loading button,#home-music-panel button,.playback-heading button,#version-notice button',
+      `${applicationSurfaces} button`,
     )) {
       if (
         button.closest('.ark-select,.native-catalog-host') ||
         button.matches(
-          '.archive-card,.story-track,#catalog-nav button,.shelf-story,.shelf-restart,.filter-unlimited,[data-unlimited],#operator-filter-reset,.downloads button',
+          '.archive-card,.story-track,#catalog-nav button,.shelf-story,.filter-unlimited,[data-unlimited],#operator-filter-reset',
         )
       )
         continue;
       button.classList.add('ark-action');
-      if (button.matches('.library-tabs>button,.cache-tabs>button'))
+      if (button.matches('.library-tabs>button,.cache-tabs>button,.script-mode,.script-follow'))
         button.classList.add('ark-tab');
-      if (button.matches('#start,#cache-start,[data-action=apply],#load-retry'))
+      if (
+        button.matches(
+          '#start,#cache-start,[data-action=apply],#load-retry,.download-actions>button:first-child',
+        )
+      )
         button.classList.add('ark-primary');
       if (button.matches('#catalog-back,#leave-story')) button.classList.add('ark-back');
-      if (button.matches('#home-music-close,#operator-filter-dialog>header>button')) {
+      if (button.matches('#home-music-close,#operator-filter-dialog>header>button,#script-close')) {
         button.classList.add('ark-close');
         button.replaceChildren();
       }

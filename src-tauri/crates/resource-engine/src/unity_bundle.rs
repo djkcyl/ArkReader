@@ -5,13 +5,16 @@ use anyhow::{bail, ensure, Context, Result};
 use byteorder::{BigEndian, ReadBytesExt};
 use std::collections::VecDeque;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, LazyLock, Mutex,
+};
 use tokio_util::sync::CancellationToken;
 use unity_rs_core::source::{Region, Source};
 
 const MAX_BLOCK_BYTES: usize = 256 * 1024 * 1024;
 const MAX_INFO_BYTES: usize = 32 * 1024 * 1024;
-const CACHE_BYTES: usize = 32 * 1024 * 1024;
+const CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug)]
 struct Block {
@@ -22,8 +25,9 @@ struct Block {
     compression: u16,
 }
 
+type CachedBlock = ((u64, usize), Arc<[u8]>);
 struct BlockCache {
-    entries: VecDeque<(usize, Arc<[u8]>)>,
+    entries: VecDeque<CachedBlock>,
     bytes: usize,
 }
 
@@ -32,7 +36,22 @@ struct BundleSource {
     blocks: Vec<Block>,
     length: u64,
     cancelled: CancellationToken,
-    cache: Mutex<BlockCache>,
+    id: u64,
+}
+static NEXT_SOURCE: AtomicU64 = AtomicU64::new(1);
+static BLOCKS: LazyLock<Mutex<BlockCache>> = LazyLock::new(|| {
+    Mutex::new(BlockCache {
+        entries: VecDeque::new(),
+        bytes: 0,
+    })
+});
+pub fn release_idle() {
+    let mut cache = BLOCKS.lock().unwrap();
+    cache.entries.clear();
+    cache.bytes = 0;
+}
+pub fn cached_bytes() -> usize {
+    BLOCKS.lock().unwrap().bytes
 }
 
 fn cstring(reader: &mut impl Read) -> Result<String> {
@@ -139,11 +158,14 @@ impl BundleSource {
             !self.cancelled.is_cancelled(),
             "Resource preparation cancelled"
         );
-        let mut cache = self
-            .cache
+        let mut cache = BLOCKS
             .lock()
             .map_err(|_| anyhow::anyhow!("Bundle cache unavailable"))?;
-        if let Some(position) = cache.entries.iter().position(|(key, _)| *key == index) {
+        if let Some(position) = cache
+            .entries
+            .iter()
+            .position(|(key, _)| *key == (self.id, index))
+        {
             let entry = cache.entries.remove(position).expect("Located cache entry");
             let bytes = entry.1.clone();
             cache.entries.push_front(entry);
@@ -163,7 +185,7 @@ impl BundleSource {
         // One unusually large compressed block must still be reusable: otherwise
         // every small metadata read would decompress the whole block again.
         cache.bytes += bytes.len();
-        cache.entries.push_front((index, bytes.clone()));
+        cache.entries.push_front(((self.id, index), bytes.clone()));
         Ok(bytes)
     }
 }
@@ -214,6 +236,7 @@ impl Source for BundleSource {
 
 /// Entry bytes are decompressed only when their source regions are read.
 pub fn entries(input: Region, cancelled: CancellationToken) -> Result<Vec<(String, Region)>> {
+    ensure!(!cancelled.is_cancelled(), "Resource preparation cancelled");
     let mut reader = input.cursor();
     ensure!(cstring(&mut reader)? == "UnityFS", "Not a UnityFS bundle");
     let version = reader.read_u32::<BigEndian>()?;
@@ -294,11 +317,10 @@ pub fn entries(input: Region, cancelled: CancellationToken) -> Result<Vec<(Strin
         input,
         blocks,
         length: output_offset,
-        cancelled,
-        cache: Mutex::new(BlockCache {
-            entries: VecDeque::new(),
-            bytes: 0,
-        }),
+        // A mounted source may outlive the preparation operation. Cancelling
+        // that operation must not poison other scenes using the same bytes.
+        cancelled: CancellationToken::new(),
+        id: NEXT_SOURCE.fetch_add(1, Ordering::Relaxed),
     });
     let mut entries = Vec::with_capacity(count);
     for _ in 0..count {

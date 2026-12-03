@@ -1,4 +1,5 @@
 import './catalog-view.css';
+import { directoryMusic } from '../app/directory-music';
 import type { ProgressLedger } from '../app/reading-state';
 import { chapterProgressView, storyProgressView } from '../app/reading-progress-view';
 import { OperatorFilterView } from '../app/operator-filter-view';
@@ -34,6 +35,7 @@ interface CatalogGroup {
   stories: CatalogStory[];
   cover?: string;
   hasCover?: boolean;
+  coverSource?: string;
   subtitle?: string;
   theme?: string;
   operator?: CatalogStory['operator'];
@@ -414,6 +416,10 @@ export class CatalogView {
     frame.append(el('span', 'cover-lines'));
     frame.append(el('strong', 'cover-fallback-title', group.name));
     const url = group.cover ?? group.stories[0]?.cover;
+    if (group.coverSource === 'activity-entry') {
+      frame.title = '使用本章官方活动入口图';
+      frame.append(el('span', 'cover-source', '官方活动入口图'));
+    }
     if (url) {
       const img = el('img');
       img.dataset.source = url;
@@ -425,6 +431,7 @@ export class CatalogView {
     return frame;
   }
   private render(): void {
+    clearTimeout(this.searchTimer);
     this.observer.disconnect();
     this.covers = [];
     const searching = !!this.search.value.trim();
@@ -742,6 +749,7 @@ export class CatalogView {
         );
   }
   private updateSelection(): void {
+    directoryMusic('catalog', this.opened?.id);
     const row = (this.native.preferred ? this.data.stories : this.opened?.stories)?.find(
         (s) => s.id === this.selected,
       ),

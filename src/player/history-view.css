@@ -19,7 +19,8 @@ dialog.native-history::backdrop {
   content: '';
   position: absolute;
   inset: 0;
-  background: url('/media/native-playback-mask.png') 0 0/100% 100%;
+  background: var(--ui-media-native-playback-mask, url('/media/native-playback-mask.png')) 0 0/100%
+    100%;
   pointer-events: none;
 }
 .native-history > .dialog-heading {
@@ -85,7 +86,8 @@ dialog.native-history::backdrop {
   inset: 0;
   border-style: solid;
   border-width: 0.78125cqw 0.3515625cqw;
-  border-image: url('/media/native-playback-track.png') 10 fill stretch;
+  border-image: var(--ui-media-native-playback-track, url('/media/native-playback-track.png')) 10
+    fill stretch;
   filter: brightness(0);
   pointer-events: none;
 }
@@ -93,7 +95,8 @@ dialog.native-history::backdrop {
   position: absolute;
   left: 0;
   width: 100%;
-  background: url('/media/native-playback-scrollbar.png') 0 0/100% 100%;
+  background: var(--ui-media-native-playback-scrollbar, url('/media/native-playback-scrollbar.png'))
+    0 0/100% 100%;
 }
 .review-jump {
   cursor: pointer;

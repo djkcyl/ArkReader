@@ -20,6 +20,7 @@ export interface ParticleMaterial {
     | 'ui-ram'
     | 'disturb'
     | 'additive'
+    | 'rim-additive'
     | 'anchor'
     | 'dissolve'
     | 'dissolve-static'

@@ -6,8 +6,17 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { chromium } from 'playwright';
 
-const root = path.resolve('web-dist');
+const root = path.resolve('artifacts/verification/web');
 const build = JSON.parse(await fs.readFile(path.join(root, 'build.json'), 'utf8'));
+assert.equal(
+  build.verification,
+  true,
+  'Build with web:build -- --verification --frontend-only first.',
+);
+const delivery = JSON.parse(await fs.readFile('web-dist/build.json', 'utf8'));
+assert(!delivery.verification, 'The delivery directory contains a verification build');
+assert.equal(build.engine, delivery.engine, 'Verification must use the delivered resource engine');
+assert.equal(build.sourceCommit, delivery.sourceCommit);
 assert.match(build.engine ?? '', /^engine\/[a-f0-9]{64}\/$/);
 assert.match(build.build ?? '', /^[a-f0-9]{24}$/);
 const output = path.resolve('artifacts/web-verification');
@@ -49,8 +58,15 @@ const server = http.createServer(async (request, response) => {
   }
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-let context, page;
-const report = { source: 'PRTS', staticOnly: true, stories: [], movies: [] };
+let context, page, progressTimer, previousProgress;
+const report = {
+  source: 'PRTS',
+  staticOnly: true,
+  deliveryBuild: delivery.build,
+  verificationBuild: build.build,
+  stories: [],
+  movies: [],
+};
 async function ready() {
   await page.waitForFunction(
     () =>
@@ -270,6 +286,22 @@ try {
     viewport: { width: 1440, height: 1000 },
   });
   page = context.pages()[0] || (await context.newPage());
+  progressTimer = setInterval(() => {
+    void page
+      .evaluate(() => [
+        document.querySelector('#status')?.textContent,
+        document.querySelector('#load-message')?.textContent,
+        document.querySelector('#load-error')?.textContent,
+      ])
+      .then((value) => {
+        const text = JSON.stringify(value);
+        if (text !== previousProgress) {
+          previousProgress = text;
+          console.log('Progress', text);
+        }
+      })
+      .catch(() => {});
+  }, 15000);
   page.on('pageerror', (error) => failures.push(error.message));
   page.on('console', (message) => {
     if (message.type() === 'warning' || message.type() === 'error') {
@@ -325,6 +357,8 @@ try {
   assert.deepEqual(dynamicRequests, []);
   assert.deepEqual(failures, []);
   report.offline = true;
+  report.resources = await api('/api/resource-memory');
+  assert.equal(report.resources.runtimeMediaFiles, 0, 'Web materialized decoded media files');
   report.wasmSha256 = createHash('sha256')
     .update(await fs.readFile(path.join(root, build.engine, 'arkreader_web.wasm')))
     .digest('hex');
@@ -347,6 +381,7 @@ try {
   );
   throw error;
 } finally {
+  clearInterval(progressTimer);
   await context?.close();
   await new Promise((resolve) => server.close(resolve));
   const resolved = await fs.realpath(profile);

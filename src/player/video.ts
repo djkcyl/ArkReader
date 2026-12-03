@@ -1,4 +1,5 @@
 /** Media events drive command completion; the scene clock controls panel fades. */
+import { clipSource, type AudioClip, type ClipSource } from './stream-audio';
 export interface VideoPort {
   readonly frame: HTMLVideoElement | null;
   readonly needsGesture?: boolean;
@@ -7,6 +8,7 @@ export interface VideoPort {
   close(): void;
 }
 export class StoryVideo implements VideoPort {
+  readonly outputNode: GainNode;
   frame: HTMLVideoElement | null = null;
   needsGesture = false;
   private element = document.createElement('video');
@@ -16,19 +18,22 @@ export class StoryVideo implements VideoPort {
   private preloadTimer?: number;
   private preloaded = false;
   private failed?: (message: string) => void;
-  private sound?: AudioBuffer;
-  private soundSource?: AudioBufferSourceNode;
+  private sound?: AudioClip;
+  private soundSource?: ClipSource;
   private soundAnchor?: { time: number; contextTime: number; rate: number };
   private contextChanged = () => this.syncSound();
   constructor(
     private context: AudioContext,
     private output: AudioNode,
     private blocked: () => void,
-    private soundtrack: (url: string) => AudioBuffer | undefined = () => undefined,
+    private soundtrack: (url: string) => AudioClip | undefined = () => undefined,
     private preloadLocalFile = false,
-  ) {}
+  ) {
+    this.outputNode = context.createGain();
+  }
   play(url: string, started: () => void, ended: (error?: string) => void) {
     this.close();
+    this.outputNode.connect(this.output);
     const el = this.element;
     this.frame = el;
     this.failed = ended;
@@ -41,7 +46,7 @@ export class StoryVideo implements VideoPort {
     if (this.sound) this.context.addEventListener('statechange', this.contextChanged);
     else {
       this.node ??= this.context.createMediaElementSource(el);
-      this.node.connect(this.output);
+      this.node.connect(this.outputNode);
     }
     let firstPlay = true;
     el.onplaying = () => {
@@ -113,10 +118,9 @@ export class StoryVideo implements VideoPort {
     const latency = (this.context.baseLatency ?? 0) + (this.context.outputLatency ?? 0);
     const offset = video.currentTime + latency * rate;
     if (offset >= sound.duration) return;
-    const source = this.context.createBufferSource();
-    source.buffer = sound;
+    const source = clipSource(this.context, sound);
     source.playbackRate.value = rate;
-    source.connect(this.output);
+    source.connect(this.outputNode);
     this.soundSource = source;
     this.soundAnchor = { time: video.currentTime, contextTime: now, rate };
     source.onended = () => {
@@ -187,6 +191,7 @@ export class StoryVideo implements VideoPort {
     this.needsGesture = false;
     this.failed = undefined;
     this.stopSound();
+    this.outputNode.disconnect();
     this.sound = undefined;
     this.context.removeEventListener('statechange', this.contextChanged);
     if (el) {

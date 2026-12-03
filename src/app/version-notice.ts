@@ -65,7 +65,7 @@ export class VersionNotice {
       row.append(el('dt', label), el('dd', value));
       list.append(row);
     }
-    card.append(list, el('p', update.message ?? '每次启动自动检查官方最新资源。'));
+    card.append(list, el('p', update.message ?? '每次启动自动检查所选来源的最新资源。'));
     if (update.checkedAt)
       card.append(
         el('small', '本次检查：' + new Date(update.checkedAt * 1000).toLocaleString('zh-CN')),

@@ -221,6 +221,20 @@ body:not(.playing) footer {
   object-fit: contain;
   z-index: 1;
 }
+.cover-source {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 3px 6px;
+  background: #17232bc7;
+  color: #eef4f7;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.archive-cover:not(.has-art) .cover-source {
+  display: none;
+}
 .cover-mark {
   font: 600 clamp(35px, 5vw, 80px)/1 Arial;
   letter-spacing: -3px;
@@ -684,13 +698,19 @@ body:not(.playing) footer {
 .operator-card .card-bottom span:last-child {
   color: #0082a9;
 }
-.operator-card:hover .card-info {
+.operator-card:is(:hover, :focus-visible) .card-info {
   background: #263b48;
   color: white;
 }
-.operator-card:hover .card-type,
-.operator-card:hover .card-bottom {
+.operator-card:is(:hover, :focus-visible) .card-type,
+.operator-card:is(:hover, :focus-visible) .card-bottom {
   color: #b7c9d3;
+}
+.operator-card:is(:hover, :focus-visible) .card-bottom span:last-child {
+  color: #62d6ed;
+}
+.operator-card .card-info .reading-meter-detail {
+  opacity: 0.8;
 }
 .operator-card:before {
   content: 'PERSONNEL';

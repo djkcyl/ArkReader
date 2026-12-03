@@ -4,6 +4,7 @@ import { NativeSelectableSurface } from './native-selectable';
 import { NativeScrollbar } from './native-scrollbar';
 import { ReaderScroll } from '../core/reader-scroll';
 import './native-widgets.css';
+import { sharedUiTask, sharedUiJson, sharedUiImage } from '../app/ui-resources';
 
 export type Rect = [number, number, number, number];
 export interface Graphic {
@@ -301,21 +302,18 @@ export class NativeVolumeSlider {
 }
 
 export async function loadWidgetProfile(signal: AbortSignal): Promise<WidgetProfile> {
-  const response = await fetch(playerMediaUrl('native-widgets.json'), { signal });
-  if (!response.ok) throw Error('原版播放器控件加载失败');
-  const profile = (await response.json()) as WidgetProfile;
-  const sprites = new Set<string>();
-  JSON.stringify(profile, (_key, value) => {
-    if (value?.sprite) sprites.add(value.sprite);
-    return value;
-  });
-  await Promise.all(
-    [...sprites].map(async (file) => {
-      const img = new Image();
-      img.src = playerMediaUrl(file);
-      await img.decode();
-      signal.throwIfAborted();
-    }),
+  return sharedUiTask(
+    'widget-profile',
+    async (signal) => {
+      const profile = await sharedUiJson<WidgetProfile>('native-widgets.json', signal);
+      const sprites = new Set<string>();
+      JSON.stringify(profile, (_key, value) => {
+        if (value?.sprite) sprites.add(value.sprite);
+        return value;
+      });
+      await Promise.all([...sprites].map((file) => sharedUiImage(file, signal)));
+      return profile;
+    },
+    signal,
   );
-  return profile;
 }

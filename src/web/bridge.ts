@@ -12,6 +12,7 @@ interface Reply {
   body: Uint8Array;
 }
 interface Status {
+  setupRequired: boolean;
   job: { id: string; running: boolean; error?: string; state?: string; [key: string]: unknown };
   baseResources: { ready: boolean };
   startupSkinReady: boolean;
@@ -154,6 +155,10 @@ export async function installWebBridge(): Promise<void> {
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data?.type !== 'arkreader-resource-request' || !event.ports[0]) return;
     const port = event.ports[0];
+    if (event.data.request.path.startsWith('/media/')) {
+      worker.postMessage({ type: 'stream', port, request: event.data.request }, [port]);
+      return;
+    }
     void request(event.data.request)
       .then((value) => port.postMessage(value, [value.body.buffer as ArrayBuffer]))
       .catch((error) =>
@@ -172,6 +177,7 @@ export async function installWebBridge(): Promise<void> {
           const status = await json<Status>('/api/status');
           result = {
             ...status.job,
+            setupRequired: status.setupRequired,
             resourcesReady: status.baseResources.ready,
             skinReady: status.startupSkinReady,
             cursorReady: status.cursorReady,
@@ -197,7 +203,8 @@ export async function installWebBridge(): Promise<void> {
             break;
           }
           const status = await json<Status>('/api/status');
-          if (!status.baseResources.ready && !status.job.running) await json('/api/import', {});
+          if (!status.setupRequired && !status.baseResources.ready && !status.job.running)
+            await json('/api/import', {});
           break;
         }
         case 'app_info':

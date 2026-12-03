@@ -76,7 +76,10 @@ fn create_at(app: &tauri::AppHandle, geometry: Option<Geometry>) -> tauri::Resul
     let state = app.state::<AppState>();
     let generation = state.health.generation.fetch_add(1, Ordering::SeqCst) + 1;
     *state.health.heartbeat.lock().unwrap() = Instant::now();
-    let hidden = std::env::var("ARKREADER_VERIFY_HIDDEN").is_ok_and(|value| value != "0");
+    #[cfg(not(feature = "verification"))]
+    let hidden = false;
+    #[cfg(feature = "verification")]
+    let hidden = super::verification::hidden();
     let builder = WebviewWindowBuilder::new(
         app,
         "main",
@@ -103,6 +106,13 @@ fn create_at(app: &tauri::AppHandle, geometry: Option<Geometry>) -> tauri::Resul
                     )
         })
         .on_page_load(move |window, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                if let Ok(engine) = super::engine(window.app_handle()) {
+                    tauri::async_runtime::spawn(async move {
+                        engine.reset_view();
+                    });
+                }
+            }
             diagnostic(
                 window.app_handle(),
                 "page_load",
@@ -337,11 +347,8 @@ fn wait_for_browser(_pid: u32) {}
 
 fn fatal(app: &tauri::AppHandle, message: &str) {
     diagnostic(app, "webview_recovery_failed", message);
-    if std::env::var_os("ARKREADER_VERIFY_HIDDEN").is_some() {
-        app.state::<AppState>()
-            .quitting
-            .store(true, Ordering::SeqCst);
-        app.exit(1);
+    #[cfg(feature = "verification")]
+    if super::verification::fatal(app) {
         return;
     }
     #[cfg(windows)]

@@ -34,6 +34,20 @@ for (const [target, triple] of [
 }
 const args = process.argv.slice(2);
 const action = args.shift() ?? 'build';
+const verification = args.includes('--verification');
+if (verification && (action !== 'build' || !args.includes('--debug')))
+  throw Error('Android verification requires a debug build.');
+env.ARKREADER_BUILD_KIND = verification ? 'verification' : 'production';
+// The mobile config uses the same production frontend location. Verification
+// overrides it explicitly and is never part of a signed release APK.
+const verificationArgs = verification
+  ? [
+      '--features',
+      'verification',
+      '--config',
+      JSON.stringify({ build: { frontendDist: '../artifacts/verification/frontend' } }),
+    ]
+  : [];
 const iconOutput = fs.mkdtempSync(path.join(os.tmpdir(), 'arkreader-icons-'));
 try {
   const icons = spawnSync(
@@ -73,7 +87,8 @@ const result = spawnSync(
     action,
     '--config',
     'src-tauri/tauri.mobile.conf.json',
-    ...args,
+    ...verificationArgs,
+    ...args.filter((arg) => arg !== '--verification'),
   ],
   { env, stdio: 'inherit' },
 );

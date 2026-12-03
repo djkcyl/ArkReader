@@ -29,9 +29,13 @@ impl MediaStream {
         );
         let router = Router::new()
             .route(
-                &format!("/{token}/{{name}}"),
+                &format!("/{token}/media/{{*name}}"),
                 get(movie).options(|| async { cors(StatusCode::NO_CONTENT.into_response()) }),
             )
+            .layer(axum::middleware::map_response_with_state(
+                engine.clone(),
+                api::media_urls,
+            ))
             .with_state(engine);
         let stop = CancellationToken::new();
         let cancelled = stop.clone();
@@ -91,10 +95,7 @@ async fn movie(
     Path(name): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if !name
-        .strip_suffix(".mp4")
-        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
-    {
+    if crate::cache::resource_path(&name).is_err() {
         return cors(StatusCode::NOT_FOUND.into_response());
     }
     cors(match api::serve_media(&engine, &name, &headers).await {

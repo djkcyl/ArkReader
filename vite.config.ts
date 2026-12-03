@@ -7,6 +7,7 @@ const downloadContent = readFileSync('src/app/download-content.html', 'utf8').re
   readFileSync('src/app/external-arrow.svg', 'utf8'),
 );
 export default defineConfig(({ mode }): UserConfig => {
+  const verification = process.env.ARKREADER_BUILD_KIND === 'verification';
   if (mode === 'web' && !/^engine\/[a-f0-9]{64}\/$/.test(process.env.VITE_ENGINE_PATH ?? ''))
     throw new Error('Build the Web engine with npm run web:build before bundling its frontend.');
   return {
@@ -19,15 +20,24 @@ export default defineConfig(({ mode }): UserConfig => {
           handler: (html) =>
             html
               .replaceAll('%DOWNLOAD_CONTENT%', downloadContent)
-              .replaceAll('%APP_VERSION%', version),
+              .replaceAll('%APP_VERSION%', version)
+              .replace(
+                '</head>',
+                `${verification ? '<meta name="arkreader-verification" content="true" />' : ''}</head>`,
+              ),
         },
       },
     ],
     define: {
       __APP_VERSION__: JSON.stringify(version),
+      __ARKREADER_VERIFY__: verification,
     },
     build: {
-      outDir: mode === 'web' ? 'web-dist' : 'dist',
+      outDir: verification
+        ? `artifacts/verification/${mode === 'web' ? 'web' : 'frontend'}`
+        : mode === 'web'
+          ? 'web-dist'
+          : 'dist',
       rollupOptions: {
         input:
           mode === 'web'

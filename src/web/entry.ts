@@ -6,7 +6,6 @@ document.body.classList.add('web-app');
 document.getElementById('quit')!.hidden = true;
 async function boot() {
   let shell: EntryShell | undefined;
-  let softwareReady = false;
   let failure: { message: string; environment?: WebEnvironmentError } | undefined;
   const downloads = new URLSearchParams(location.search).get('page') === 'downloads';
   if (downloads) shell = new EntryShell();
@@ -14,7 +13,6 @@ async function boot() {
   entry.onclick = (event) => {
     event.preventDefault();
     shell ??= new EntryShell();
-    if (softwareReady) shell.ready();
     shell.show('downloads');
     if (failure) shell.fail(failure.message, failure.environment);
   };
@@ -23,10 +21,11 @@ async function boot() {
     shell?.update(message);
   };
   try {
-    if (!(await prepareWebApplication(status))) return;
-    softwareReady = true;
-    shell?.ready();
     if (downloads) await shell!.resourcesRequested;
+    if (!(await prepareWebApplication(status))) return;
+    shell?.update('');
+    // Opening downloads during startup also pauses before creating a resource worker.
+    if (shell) await shell.resourcesRequested;
     checkPlaybackEnvironment();
     status('正在打开资料库…');
     await installWebBridge();

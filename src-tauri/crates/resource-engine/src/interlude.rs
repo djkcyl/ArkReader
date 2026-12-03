@@ -9,12 +9,13 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SUPPORTED: [&str; 5] = [
+pub const SUPPORTED: [&str; 6] = [
     "group_interclude_vertical_common",
     "ui_cutin_mask_vertical",
     "ui_cutin_mask_horizon",
     "group_interclude_square_common",
     "interlude_dialog_left",
+    "interlude_dialog_right",
 ];
 
 pub fn font_names(env: &Unity, key: &str) -> Result<BTreeSet<String>> {
@@ -444,7 +445,9 @@ pub fn export(
     } else {
         None
     };
-    let animated = template["_animWrapper"]["m_PathID"] != 0;
+    // Dialog-right aliases its dialog wrapper in the inherited generic field.
+    // Its intro is bound through _dialogGroup below, not the generic _animLocs.
+    let animated = !dialog && template["_animWrapper"]["m_PathID"] != 0;
     if animated
         || template["_animLocs"]
             .as_array()

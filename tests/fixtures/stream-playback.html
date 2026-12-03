@@ -1,0 +1,83 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: #000;
+      }
+      canvas {
+        width: 1280px;
+        height: 720px;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="screen" width="1280" height="720"></canvas>
+    <script type="module">
+      import { PlaybackResources } from '/src/player/playback-resources.ts';
+      import { StoryPlayer } from '/src/player/runtime.ts';
+      import { StoryVideo } from '/src/player/video.ts';
+      import { StandaloneStoryHost } from '/src/player/standalone-story-host.ts';
+      window.openStory = async (id) => {
+        await window.closeStory();
+        const resources = new PlaybackResources(id);
+        window.resources = resources;
+        const pack = await resources.task;
+        await resources.audio.unlock();
+        const host = new StandaloneStoryHost();
+        const soundtracks = new Map(
+          Object.values(pack.assets)
+            .filter((a) => a.kind === 'video' && a.audio)
+            .map((a) => [a.url, resources.audio.buffers.get(a.audio.url)]),
+        );
+        const video = new StoryVideo(
+          resources.audio.context,
+          resources.audio.master,
+          () => {},
+          (url) => soundtracks.get(url),
+        );
+        resources.renderer.attach(document.querySelector('canvas'));
+        window.player = new StoryPlayer(pack, resources.audio, 0, {
+          commands: host,
+          video,
+          archiveReplay: true,
+          layoutDialog: resources.renderer.prepareDialog,
+          prepareSpell: resources.renderer.prepareSpell,
+          releaseSpell: resources.renderer.releaseSpell,
+        });
+        window.host = host;
+        const analyser = resources.audio.context.createAnalyser();
+        resources.audio.master.connect(analyser);
+        window.audioRms = 0;
+        window.meter = setInterval(() => {
+          const samples = new Float32Array(analyser.fftSize);
+          analyser.getFloatTimeDomainData(samples);
+          window.audioRms = Math.max(
+            window.audioRms,
+            Math.sqrt(samples.reduce((s, x) => s + x * x, 0) / samples.length),
+          );
+        }, 25);
+        return {
+          id: pack.id,
+          assets: Object.keys(pack.assets).length,
+          streamed: [...resources.audio.buffers.values()].filter(
+            (a) => a.constructor.name === 'StreamAudioClip',
+          ).length,
+        };
+      };
+      window.closeStory = async () => {
+        clearInterval(window.meter);
+        window.player?.dispose();
+        window.host?.dispose();
+        if (window.resources) await window.resources.dispose();
+        window.old = window.resources;
+        window.resources = undefined;
+        window.player = undefined;
+      };
+      window.ready = true;
+    </script>
+  </body>
+</html>

@@ -12,12 +12,13 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Art {
     Sprite(Route),
+    ActivityEntry(Route),
     Collection { bundle: String, number: usize },
 }
 impl Art {
     pub fn bundle(&self) -> &str {
         match self {
-            Self::Sprite(route) => &route.bundle,
+            Self::Sprite(route) | Self::ActivityEntry(route) => &route.bundle,
             Self::Collection { bundle, .. } => bundle,
         }
     }
@@ -75,20 +76,22 @@ pub fn binding(index: &Index, group: &Group) -> Result<Option<Art>> {
         .map(|(_, route)| route)
         .collect::<Vec<_>>();
     ensure!(matches.len() <= 1, "Ambiguous official story cover");
-    Ok(matches.first().map(|route| Art::Sprite((*route).clone())))
+    Ok(matches
+        .first()
+        .map(|route| Art::Sprite((*route).clone()))
+        .or_else(|| {
+            index
+                .routes
+                .get(&format!("arts/ui/stage/hometheme/{id}"))
+                .cloned()
+                .map(Art::ActivityEntry)
+        }))
 }
 
 pub fn export(env: &Unity, store: &MediaStore, binding: &Art) -> Result<ImageFile> {
     let image = match binding {
-        Art::Sprite(route) => {
-            let container = route
-                .container
-                .as_deref()
-                .context("Cover container missing")?;
-            let candidates = env
-                .containers
-                .get(&container.to_lowercase())
-                .context("Official cover missing")?;
+        Art::Sprite(route) | Art::ActivityEntry(route) => {
+            let candidates = env.routed_objects(route)?;
             let sprite = candidates
                 .iter()
                 .copied()
@@ -141,9 +144,7 @@ pub fn export(env: &Unity, store: &MediaStore, binding: &Art) -> Result<ImageFil
                     alpha.dimensions() == image.dimensions(),
                     "Collection alpha dimensions differ"
                 );
-                for (p, a) in image.pixels_mut().zip(alpha.pixels()) {
-                    p[3] = a[0];
-                }
+                image = image.with_alpha(&alpha)?;
             }
             let rect = &sprite["rect"];
             let coordinate = |key: &str| -> Result<u32> {
@@ -163,10 +164,9 @@ pub fn export(env: &Unity, store: &MediaStore, binding: &Art) -> Result<ImageFil
                     && y.checked_add(h).is_some_and(|v| v <= image.height()),
                 "Collection sprite lies outside atlas"
             );
-            let image =
-                image::imageops::crop_imm(&image, x, image.height() - y - h, w, h).to_image();
+            let image = image.crop(x, image.height() - y - h, w, h)?;
             if truth(&sprite["rotate"]) {
-                image::imageops::rotate270(&image)
+                image.rotate270()?
             } else {
                 image
             }

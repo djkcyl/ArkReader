@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const preview = process.argv.includes('--preview');
+const verification = process.argv.includes('--verification');
+const preview = process.argv.includes('--preview') || verification;
 const sdk = process.env.EMSDK || path.join(root, '.cache/web-build/emsdk');
 const emscripten = path.join(sdk, 'upstream/emscripten');
 const env = {
@@ -13,6 +14,7 @@ const env = {
   EM_CONFIG: process.env.EM_CONFIG || path.join(sdk, '.emscripten'),
   PATH: `${emscripten}${path.delimiter}${process.env.PATH}`,
   VITE_RUNTIME: 'web',
+  ARKREADER_BUILD_KIND: verification ? 'verification' : 'production',
 };
 if (process.platform === 'win32') {
   for (const key of Object.keys(env))
@@ -75,7 +77,7 @@ const enginePath = `engine/${engineDigest.digest('hex')}/`;
 env.VITE_ENGINE_PATH = enginePath;
 run(process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit']);
 run(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--mode', 'web']);
-const output = path.join(root, 'web-dist');
+const output = path.join(root, verification ? 'artifacts/verification/web' : 'web-dist');
 await fs.rename(path.join(output, 'web.html'), path.join(output, 'index.html'));
 await fs.cp(path.join(root, 'src/web/public'), output, { recursive: true });
 await fs.mkdir(path.join(output, enginePath), { recursive: true });
@@ -99,6 +101,7 @@ const metadata = {
   sourceCommit,
   engine: enginePath,
   ...(preview ? { preview: true } : {}),
+  ...(verification ? { verification: true } : {}),
 };
 await fs.writeFile(path.join(output, 'build.json'), JSON.stringify(metadata, null, 2) + '\n');
 await fs.writeFile(

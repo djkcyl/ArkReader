@@ -1,0 +1,55 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        margin: 0;
+        background: #e5e9ec;
+      }
+      #app {
+        min-height: 720px;
+      }
+      dialog {
+        border: 0;
+      }
+      #inline-prompt {
+        position: absolute;
+        inset: 200px;
+        background: #bbb;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <main></main>
+      <div id="inline-prompt" hidden>暂停</div>
+    </div>
+    <script type="module">
+      import { prepareStartupUi } from '/src/app/startup-ui.ts';
+      import { commonUiStatus, clearCommonUi } from '/src/app/ui-resources.ts';
+      import { loadWidgetProfile } from '/src/player/native-widgets.ts';
+      import { loadFont, releaseFont } from '/src/player/asset-load.ts';
+      import { mountApplicationControls } from '/src/app/native-controls.ts';
+      import { confirmAction } from '/src/app/action-confirm.ts';
+      import { ResumePrompt } from '/src/app/resume-prompt.ts';
+      import { setPromptVisible } from '/src/app/ui-motion.ts';
+      window.api = {
+        prepareStartupUi,
+        commonUiStatus,
+        clearCommonUi,
+        loadWidgetProfile,
+        loadFont,
+        releaseFont,
+        mountApplicationControls,
+        confirmAction,
+        setPromptVisible,
+      };
+      window.resume = new ResumePrompt();
+      window.ready = true;
+    </script>
+  </body>
+</html>

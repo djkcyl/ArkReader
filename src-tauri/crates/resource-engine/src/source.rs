@@ -53,6 +53,8 @@ pub struct Download {
     pub url: String,
     // PRTS addresses the extracted bundle, while the HTTP body is its ZIP archive.
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_size: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +96,46 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub downloads: BTreeMap<String, Download>,
 }
+
+/// New manifests publish `name.<tag>.ab`; references keep a logical bundle
+/// identity. The physical Entry.name is retained for download/cache verification.
+pub fn logical_bundle_name(name: &str) -> String {
+    if let Some(stem) = name.strip_suffix(".ab") {
+        if let Some((base, tag)) = stem.rsplit_once('.') {
+            if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return format!("{base}.ab");
+            }
+        }
+    }
+    name.into()
+}
+impl Manifest {
+    pub fn normalize_bundle_names(mut self) -> Result<Self> {
+        let mut entries = BTreeMap::new();
+        for entry in self.entries.into_values() {
+            let key = logical_bundle_name(&entry.name);
+            ensure!(
+                entries.insert(key.clone(), entry).is_none(),
+                "Ambiguous resource bundle: {key}"
+            );
+        }
+        self.entries = entries;
+        let mut downloads = BTreeMap::new();
+        for (name, download) in self.downloads {
+            let key = logical_bundle_name(&name);
+            ensure!(
+                downloads.insert(key.clone(), download).is_none(),
+                "Ambiguous archive: {key}"
+            );
+        }
+        self.downloads = downloads;
+        Ok(self)
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/bundle-cache.rs"]
+mod bundle_names_test;
 
 #[derive(Clone)]
 pub struct Source {
@@ -165,7 +207,24 @@ pub(crate) async fn json(
     }
 }
 
-pub async fn official(timeout: Duration, cancel: &CancellationToken) -> Result<Manifest> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceVersion {
+    pub resource_version: String,
+    pub client_version: String,
+}
+
+pub async fn official_version(
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<ResourceVersion> {
+    Ok(discover_official(timeout, cancel).await?.0)
+}
+
+async fn discover_official(
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<(ResourceVersion, String)> {
     let client = client()?;
     let response = json(&client, https(NETWORK_URL)?, timeout, cancel).await?;
     let config: Value = serde_json::from_str(
@@ -197,6 +256,21 @@ pub async fn official(timeout: Duration, cancel: &CancellationToken) -> Result<M
             .trim_end_matches('/'),
         RESOURCE_PLATFORM
     );
+    Ok((
+        ResourceVersion {
+            resource_version: resource.into(),
+            client_version: version["clientVersion"]
+                .as_str()
+                .context("Missing official client version")?
+                .into(),
+        },
+        base,
+    ))
+}
+
+pub async fn official(timeout: Duration, cancel: &CancellationToken) -> Result<Manifest> {
+    let (version, base) = discover_official(timeout, cancel).await?;
+    let client = client()?;
     let raw = json(
         &client,
         https(&base)?.join("hot_update_list.json")?,
@@ -205,7 +279,7 @@ pub async fn official(timeout: Duration, cancel: &CancellationToken) -> Result<M
     )
     .await?;
     ensure!(
-        raw["versionId"].as_str() == Some(resource),
+        raw["versionId"].as_str() == Some(version.resource_version.as_str()),
         "Official manifest and version disagree"
     );
     let mut entries = BTreeMap::new();
@@ -224,11 +298,8 @@ pub async fn official(timeout: Duration, cancel: &CancellationToken) -> Result<M
     Ok(Manifest {
         platform: Platform::Android,
         origin: Origin::Official,
-        version: resource.into(),
-        client_version: version["clientVersion"]
-            .as_str()
-            .context("Missing official client version")?
-            .into(),
+        version: version.resource_version,
+        client_version: version.client_version,
         base_url: base,
         entries,
         downloads: BTreeMap::new(),
@@ -304,7 +375,13 @@ impl Source {
         Ok(checkpoint(&self.cancelled)?)
     }
     pub fn cached_path(&self, name: &str) -> Result<PathBuf> {
-        self.cache.path(BUNDLE_CACHE, name)
+        self.cache.path(
+            BUNDLE_CACHE,
+            self.manifest
+                .entries
+                .get(name)
+                .map_or(name, |entry| entry.name.as_str()),
+        )
     }
 
     pub async fn bundle(&self, name: &str) -> Result<PathBuf> {
@@ -323,6 +400,37 @@ impl Source {
         result
     }
 
+    fn cached_bundle(&self, name: &str, entry: &Entry) -> Result<Option<PathBuf>> {
+        if let Some(path) = self.cache.find(BUNDLE_CACHE, entry, &self.cancelled)? {
+            return Ok(Some(path));
+        }
+        if entry.name == name || entry.full_md5().is_none() {
+            return Ok(None);
+        }
+        let previous = Entry {
+            name: name.into(),
+            ..entry.clone()
+        };
+        let Some(old) = self.cache.find(BUNDLE_CACHE, &previous, &self.cancelled)? else {
+            return Ok(None);
+        };
+        self.checkpoint()?;
+        let target = self.cache.path(BUNDLE_CACHE, &entry.name)?;
+        let parent = target.parent().context("Invalid bundle cache path")?;
+        std::fs::create_dir_all(parent)?;
+        let temporary = tempfile::Builder::new()
+            .prefix(".reuse-")
+            .tempfile_in(parent)?
+            .into_temp_path();
+        std::fs::remove_file(&temporary)?;
+        if std::fs::hard_link(&old, &temporary).is_err() {
+            std::fs::copy(&old, &temporary)?;
+        }
+        self.checkpoint()?;
+        temporary.persist(&target).map_err(|error| error.error)?;
+        Ok(Some(target))
+    }
+
     async fn bundle_inner(&self, name: &str) -> Result<PathBuf> {
         self.checkpoint()?;
         let entry = self
@@ -335,10 +443,9 @@ impl Source {
         let guard = tokio::select! {biased;_=self.cancelled.cancelled()=>return Err(Error::Cancelled.into()),guard=lock.lock_owned()=>guard};
         let source = self.clone();
         let entry_copy = entry.clone();
+        let logical = name.to_owned();
         let (guard, cached) = crate::runtime::blocking(move || {
-            let result = source
-                .cache
-                .find(BUNDLE_CACHE, &entry_copy, &source.cancelled);
+            let result = source.cached_bundle(&logical, &entry_copy);
             (guard, result)
         })
         .await?;
@@ -359,7 +466,7 @@ impl Source {
             .prefix(".fetch-")
             .tempdir_in(parent)?;
         let archive_path = staging.path().join("download.zip");
-        let server_name = name.replace('/', "_").replace('#', "__");
+        let server_name = entry.name.replace('/', "_").replace('#', "__");
         let server_name = format!(
             "{}.dat",
             server_name
@@ -380,6 +487,9 @@ impl Source {
             Some(row) => https(&row.url)?,
             None => https(&self.manifest.base_url)?.join(&server_name)?,
         };
+        let archive_size = download
+            .and_then(|row| row.archive_size)
+            .unwrap_or(entry.total_size);
         self.trace(name, TransferState::Downloading, Some(0), Some(false));
         let response = tokio::select! {biased;_=self.cancelled.cancelled()=>return Err(Error::Cancelled.into()),response=self.client.get(url).send()=>response?.error_for_status()?};
         let mut stream = response.bytes_stream();
@@ -390,8 +500,8 @@ impl Source {
             let chunk = chunk?;
             downloaded += chunk.len() as u64;
             ensure!(
-                downloaded <= entry.total_size,
-                "Resource download exceeds official size"
+                downloaded <= archive_size,
+                "Resource download exceeds archive size"
             );
             archive.write_all(&chunk).await?;
             self.trace(
@@ -402,7 +512,7 @@ impl Source {
             );
         }
         ensure!(
-            downloaded == entry.total_size,
+            downloaded == archive_size,
             "Resource download is incomplete"
         );
         archive.sync_all().await?;

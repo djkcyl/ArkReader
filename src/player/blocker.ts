@@ -1,3 +1,4 @@
+import type { RasterImage } from './asset-load';
 import { nativeColorUnit } from '../core/color32';
 export interface BlockerState {
   r: number;
@@ -28,7 +29,7 @@ export class SliderBlocker {
   private program: WebGLProgram;
   constructor(
     readonly profile: BlockerProfile,
-    mask: HTMLImageElement,
+    mask: RasterImage,
   ) {
     const g = this.canvas.getContext('webgl', {
       alpha: true,

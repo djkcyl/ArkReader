@@ -14,13 +14,16 @@ use std::{
     sync::{atomic::Ordering, Arc},
 };
 
+#[cfg(test)]
+#[path = "../tests/unit/legacy-cleanup.rs"]
+mod legacy_cleanup_tests;
+
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
-    Optional,
     Unused,
     Stories,
-    Rebuild,
+    Legacy,
 }
 #[derive(Deserialize)]
 pub struct Cleanup {
@@ -29,7 +32,9 @@ pub struct Cleanup {
     stories: BTreeSet<String>,
 }
 pub(crate) fn is_download(path: &str) -> bool {
-    (path.starts_with("cache/bundles/") || path.starts_with("cache/historical-movies/bundles/"))
+    (path.starts_with("cache/bundles/")
+        || path.starts_with("cache/historical-movies/bundles/")
+        || (path.starts_with("cache/archives/") && path.contains("/bundles/")))
         && !path.ends_with(".verified.json")
 }
 pub(crate) fn protected_downloads(version: &Version) -> BTreeSet<String> {
@@ -69,7 +74,18 @@ pub(crate) fn protected_downloads(version: &Version) -> BTreeSet<String> {
     names.extend(planning::dependencies(index, &names));
     names
         .into_iter()
-        .map(|n| format!("cache/bundles/{n}"))
+        .map(|n| {
+            format!(
+                "cache/bundles/{}",
+                version
+                    .source
+                    .manifest
+                    .entries
+                    .get(&n)
+                    .map_or(n.as_str(), |entry| entry.name.as_str())
+            )
+        })
+        .chain(version.archives.iter().flat_map(|a| a.protected_files()))
         .collect()
 }
 /// Inventory only owned regular files, never follow junctions/symlinks.
@@ -84,6 +100,15 @@ fn walk(root: &Path, folder: &Path, files: &mut Vec<(String, u64)>) -> Result<()
     };
     for entry in entries {
         let entry = entry?;
+        // Ordinary inventory never opens the retired cache tree.
+        if folder == root
+            && entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("derived-cache")
+        {
+            continue;
+        }
         let relative = entry
             .path()
             .strip_prefix(root)?
@@ -123,7 +148,6 @@ pub(crate) fn download_size(root: &Path, name: &str) -> u64 {
 struct CleanupPlan {
     files: BTreeSet<PathBuf>,
     directories: BTreeSet<PathBuf>,
-    gallery_files: BTreeSet<String>,
 }
 impl CleanupPlan {
     fn downloads(
@@ -155,60 +179,32 @@ impl CleanupPlan {
         }
         Ok((plan, shared))
     }
-    fn playback(
-        data: &Path,
-        runtime: &Path,
-        base: &BTreeSet<String>,
-        shared: &BTreeSet<String>,
-        gallery: Option<crate::artifacts::GalleryCleanup>,
-    ) -> Result<Self> {
-        ensure!(
-            runtime.join(".arkreader-session").is_file() && !data.starts_with(runtime),
-            "Refusing to clear an unowned render cache"
-        );
+    fn legacy(data: &Path) -> Result<Self> {
+        let root = safe_path(data, "derived-cache")?;
         let mut plan = Self::default();
-        if let Some(gallery) = gallery {
-            for directory in gallery.directories {
-                plan.add_directory(data, &directory)?;
-            }
-            for name in gallery.files.difference(base) {
-                let path = safe_path(runtime, name)?;
-                if path.is_file() {
-                    plan.files.insert(path);
-                }
-                plan.gallery_files.insert(name.clone());
-            }
-        }
-        let media = safe_path(runtime, "media")?;
-        if media.is_dir() {
-            for entry in fs::read_dir(media)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().into_owned();
-                let relative = format!("media/{name}");
-                let path = safe_path(runtime, &relative)?;
-                if path.is_file()
-                    && !name.starts_with("native-")
-                    && !base.contains(&relative)
-                    && !shared.contains(&relative)
-                {
-                    plan.files.insert(path);
-                }
-            }
-        }
-        for name in ["packs", "exported"] {
-            plan.add_directory(runtime, &safe_path(runtime, name)?)?;
+        if root.exists() {
+            ensure!(root.is_dir(), "旧版缓存路径不是目录。");
+            plan.add_directory(data, &root)?;
         }
         Ok(plan)
     }
     fn add_directory(&mut self, root: &Path, directory: &Path) -> Result<()> {
-        let mut files = Vec::new();
-        walk(root, directory, &mut files)?;
-        for (name, _) in files {
-            self.files.insert(safe_path(root, &name)?);
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let relative = entry
+                .path()
+                .strip_prefix(root)?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let path = safe_path(root, &relative)?;
+            let kind = fs::symlink_metadata(&path)?.file_type();
+            if kind.is_dir() {
+                self.add_directory(root, &path)?;
+            } else if kind.is_file() {
+                self.files.insert(path);
+            }
         }
-        if directory.is_dir() {
-            self.directories.insert(directory.to_path_buf());
-        }
+        self.directories.insert(directory.to_owned());
         Ok(())
     }
     fn remove(&self, progress: &Progress) -> Result<usize> {
@@ -228,11 +224,16 @@ impl CleanupPlan {
                 Err(e) => return Err(e.into()),
             }
         }
-        // These are owned, fully inventoried directories; no other resource job
-        // may write to them while cleanup holds the exclusive storage job.
-        for path in &self.directories {
-            if path.is_dir() {
-                fs::remove_dir_all(path)?;
+        // Only remove inventoried, empty directories. Never recursively follow
+        // a replacement directory/link or delete files added during the job.
+        let mut directories = self.directories.iter().collect::<Vec<_>>();
+        directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+        for path in directories {
+            crate::error::checkpoint(&progress.cancel)?;
+            match fs::remove_dir(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
             }
         }
         Ok(count)
@@ -269,63 +270,28 @@ struct CacheInventory {
     receipts: BTreeMap<PathBuf, (String, u64)>,
 }
 
+impl CacheInventory {
+    fn insert(&mut self, path: PathBuf, size: u64) -> Result<()> {
+        #[cfg(not(target_os = "emscripten"))]
+        self.receipts
+            .insert(path.clone(), (file_identity(&path)?, size));
+        self.files.insert(path, size);
+        Ok(())
+    }
+}
 fn cache_inventory(data: &Path, runtime: &Path) -> Result<CacheInventory> {
-    let mut files = BTreeMap::new();
-    let mut receipts = BTreeMap::new();
-    #[cfg(target_os = "emscripten")]
-    let mut runtime_receipts: BTreeMap<String, BTreeSet<(String, u64)>> = BTreeMap::new();
+    let mut inventory = CacheInventory {
+        files: BTreeMap::new(),
+        receipts: BTreeMap::new(),
+    };
     for root in [data, runtime] {
         let mut rows = Vec::new();
         walk(root, root, &mut rows)?;
         for (name, size) in rows {
-            let path = safe_path(root, &name)?;
-            #[cfg(target_os = "emscripten")]
-            if root == data && name.starts_with("derived-cache/") && name.ends_with("/receipt.json")
-            {
-                if let Some(value) = fs::read(&path)
-                    .ok()
-                    .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-                {
-                    if let Some(rows) = value["files"].as_object() {
-                        for (name, receipt) in rows {
-                            if let (Some(hash), Some(size)) =
-                                (receipt["sha256"].as_str(), receipt["size"].as_u64())
-                            {
-                                let identity = (format!("sha256:{hash}"), size);
-                                receipts.insert(
-                                    safe_path(&path.parent().unwrap().join("files"), name)?,
-                                    identity.clone(),
-                                );
-                                runtime_receipts
-                                    .entry(name.clone())
-                                    .or_default()
-                                    .insert(identity);
-                            }
-                        }
-                    }
-                }
-            }
-            #[cfg(not(target_os = "emscripten"))]
-            if root == runtime || name.starts_with("derived-cache/") {
-                receipts.insert(path.clone(), (file_identity(&path)?, size));
-            }
-            files.insert(path, size);
+            inventory.insert(safe_path(root, &name)?, size)?;
         }
     }
-    #[cfg(target_os = "emscripten")]
-    for (name, candidates) in runtime_receipts {
-        let path = safe_path(runtime, &name)?;
-        if let Some(size) = files.get(&path) {
-            let matching = candidates
-                .into_iter()
-                .filter(|(_, n)| n == size)
-                .collect::<Vec<_>>();
-            if matching.len() == 1 {
-                receipts.insert(path, matching.into_iter().next().unwrap());
-            }
-        }
-    }
-    Ok(CacheInventory { files, receipts })
+    Ok(inventory)
 }
 
 #[cfg(all(unix, not(target_os = "emscripten")))]
@@ -377,51 +343,38 @@ impl Engine {
             let data = self.data.clone();
             let runtime = self.runtime.clone();
             let version = self.current().await?;
-            let mut shared = version.base.files.clone();
-            shared.extend(self.shared_files.lock().unwrap().iter().cloned());
             let tracked = self.cache_store.lock().unwrap().paths(&BTreeSet::new());
             let protected = protected_downloads(&version);
-            let artifacts = self.artifacts.clone();
             Some(crate::runtime::blocking(move || {
                 let CacheInventory { files, receipts } = cache_inventory(&data, &runtime)?;
-                let plan = CleanupPlan::playback(&data, &runtime, &version.base.files, &shared, Some(artifacts.gallery_cleanup()?))?;
-                let reclaimable = reclaimable_bytes(&files, &receipts, &plan.files);
                 let mut keep = tracked;
                 keep.extend(protected);
                 let candidates = files.keys().filter_map(|path| path.strip_prefix(&data).ok().map(|p| p.to_string_lossy().replace('\\', "/"))).filter(|name| is_download(name)).collect();
                 let (unused_plan, _) = CleanupPlan::downloads(&data, candidates, &keep)?;
                 let unused = reclaimable_bytes(&files, &receipts, &unused_plan.files);
-                let mut original=0u64;let mut originals=0;let mut index=0;let mut reusable=0;
-                let mut persisted = BTreeSet::new();
+                let mut original = 0u64;
+                let mut originals = 0;
+                let mut index = 0;
+                let mut temporary = 0;
                 let mut seen = BTreeSet::new();
                 for (path, size) in &files {
-                    let Ok(relative) = path.strip_prefix(&data) else { continue; };
-                    let name = relative.to_string_lossy().replace('\\', "/");
-                    if is_download(&name)||(name.starts_with("client/files/")&&!name.ends_with(".json")) {
-                        original+=size;originals+=1;
-                    } else if name.starts_with("derived-cache/") {
-                        let receipt = receipts.get(path).filter(|(_, n)| n == size);
-                        if let Some(receipt) = receipt {
-                            persisted.insert(receipt.clone());
-                        }
-                        let key=receipt.map(|(h,_)|h.clone()).unwrap_or(name);
-                        if seen.insert((key,*size)){reusable+=size;}
-                    } else {index+=size;}
+                    if let Ok(relative) = path.strip_prefix(&data) {
+                        let name = relative.to_string_lossy().replace('\\', "/");
+                        if is_download(&name) || (name.starts_with("client/files/") && !name.ends_with(".json")) {
+                            originals += 1;
+                            let identity = receipts.get(path).map_or_else(|| format!("path:{}", path.display()), |(id, _)| id.clone());
+                            if seen.insert((identity, *size)) { original += size; }
+                        } else { index += size; }
+                    } else if let Ok(relative) = path.strip_prefix(&runtime) {
+                        if !relative.to_string_lossy().starts_with('.') { temporary += size; }
+                    }
                 }
-                let mut temporary = 0; let mut in_use = 0;
-                for (path, size) in &files {
-                    let Ok(relative) = path.strip_prefix(&runtime) else { continue; };
-                    let name = relative.to_string_lossy().replace('\\', "/");
-                    let retained = receipts.get(path).is_some_and(|identity| persisted.contains(identity));
-                    if shared.contains(&name) && !retained { in_use += size; }
-                    if !name.starts_with('.') && !retained { temporary += size; }
-                }
-                Ok::<_,anyhow::Error>(json!({"originalBytes":original,"originalFiles":originals,"reusableBytes":reusable,"temporaryBytes":temporary,"indexBytes":index,"unusedBytes":unused,"reclaimableBytes":reclaimable,"inUseBytes":in_use}))
+                Ok::<_,anyhow::Error>(json!({"originalBytes":original,"originalFiles":originals,"temporaryBytes":temporary,"indexBytes":index,"unusedBytes":unused}))
             }).await??)
         } else {
             None
         };
-        value.as_object_mut().unwrap().extend(json!({"dataPath":self.data,"runtimePath":self.runtime,"originalBytes":null,"originalFiles":null,"reusableBytes":null,"temporaryBytes":null,"indexBytes":null,"unusedBytes":null,"reclaimableBytes":null,"inUseBytes":null,"scanned":scan,"policy":"downloads-reusable-temporary"}).as_object().unwrap().clone());
+        value.as_object_mut().unwrap().extend(json!({"dataPath":self.data,"runtimePath":self.runtime,"originalBytes":null,"originalFiles":null,"temporaryBytes":null,"indexBytes":null,"unusedBytes":null,"scanned":scan,"policy":"originals-indexes-transient"}).as_object().unwrap().clone());
         if let Some(counts) = counts {
             value
                 .as_object_mut()
@@ -456,7 +409,6 @@ impl Engine {
         job: Arc<Progress>,
     ) -> Result<Value> {
         job.phase(Phase::CachePlan, "检查资源引用…", 0, 1, "");
-        let gallery_cleared = matches!(request.scope, Scope::Optional | Scope::Rebuild);
         let (mut protected, selected) = {
             let store = self.cache_store.lock().unwrap();
             (
@@ -471,25 +423,19 @@ impl Engine {
         protected.extend(protected_downloads(&version));
         let data = self.data.clone();
         let runtime = self.runtime.clone();
-        let artifacts = self.artifacts.clone();
-        let keep = self.shared_files.lock().unwrap().clone();
         let progress = job.clone();
-        let (removed, count, shared, gallery_files) = crate::runtime::blocking(move || {
-            let CacheInventory { files, receipts } = cache_inventory(&data, &runtime)?;
-            let (mut plan, shared) = if gallery_cleared {
-                (
-                    CleanupPlan::playback(
-                        &data,
-                        &runtime,
-                        &version.base.files,
-                        &keep,
-                        Some(artifacts.gallery_cleanup()?),
-                    )?,
-                    0,
-                )
+        let (removed, count, shared) = crate::runtime::blocking(move || {
+            let mut inventory = cache_inventory(&data, &runtime)?;
+            let (plan, shared) = if matches!(request.scope, Scope::Legacy) {
+                let plan = CleanupPlan::legacy(&data)?;
+                for path in &plan.files {
+                    inventory.insert(path.clone(), path.metadata()?.len())?;
+                }
+                (plan, 0)
             } else {
                 let candidates = selected.unwrap_or_else(|| {
-                    files
+                    inventory
+                        .files
                         .keys()
                         .filter_map(|path| {
                             path.strip_prefix(&data)
@@ -501,35 +447,25 @@ impl Engine {
                 });
                 CleanupPlan::downloads(&data, candidates, &protected)?
             };
-            if matches!(request.scope, Scope::Rebuild) {
-                let root = safe_path(&data, "derived-cache")?;
-                for entry in fs::read_dir(&root)? {
-                    let entry = entry?;
-                    let path = safe_path(&root, &entry.file_name().to_string_lossy())?;
-                    if path.is_dir() {
-                        plan.add_directory(&data, &path)?;
-                    }
-                }
-            }
-            let bytes = reclaimable_bytes(&files, &receipts, &plan.files);
+            let bytes = reclaimable_bytes(&inventory.files, &inventory.receipts, &plan.files);
             crate::error::checkpoint(&progress.cancel)?;
             let count = plan.remove(&progress)?;
-            Ok::<_, anyhow::Error>((bytes, count, shared, plan.gallery_files))
+            Ok::<_, anyhow::Error>((bytes, count, shared))
         })
         .await??;
-        self.shared_files
-            .lock()
-            .unwrap()
-            .retain(|name| !gallery_files.contains(name));
         if matches!(request.scope, Scope::Stories) {
             self.cache_store
                 .lock()
                 .unwrap()
                 .forget(&self.data, &request.stories)?;
         }
+        if matches!(request.scope, Scope::Stories | Scope::Unused) {
+            self.store.clear_cached_indexes();
+            self.artifacts.trim();
+        }
         job.phase(Phase::Ready, "整理完成", 1, 1, "");
         Ok(
-            json!({"removedBytes":removed,"removedFiles":count,"retainedSharedBytes":shared,"removedStories":request.stories.len(),"galleryCleared":gallery_cleared}),
+            json!({"removedBytes":removed,"removedFiles":count,"retainedSharedBytes":shared,"removedStories":request.stories.len()}),
         )
     }
 }

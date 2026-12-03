@@ -19,6 +19,7 @@ import {
   type ApplicationPage,
 } from './application-chrome';
 import externalArrow from './external-arrow.svg?raw';
+import { cancelUiMotion, fadeUi, dialogFadeMs } from './ui-motion';
 interface Status {
   version: string | null;
   stories: number;
@@ -33,11 +34,8 @@ interface Storage extends Status {
   originalBytes: number | null;
   originalFiles: number | null;
   temporaryBytes: number | null;
-  reusableBytes: number | null;
   indexBytes: number | null;
   unusedBytes: number | null;
-  reclaimableBytes: number | null;
-  inUseBytes: number | null;
   scanned: boolean;
 }
 export function formatBytes(bytes: number | null): string {
@@ -60,8 +58,14 @@ export function mountDesktopShell(options: {
   previewUi: () => void;
 }): void {
   document.body.classList.add('desktop-app');
-  const requestedPage = document.body.dataset.desktopPage as ApplicationPage;
+  const requestedPage = (document.body.dataset.desktopPage ||
+    new URLSearchParams(location.search).get('page')) as ApplicationPage;
   const initialPage = isWeb && applicationPages.includes(requestedPage) ? requestedPage : 'library';
+  if (isWeb && requestedPage && !applicationPages.includes(requestedPage)) {
+    const url = new URL(location.href);
+    url.searchParams.delete('page');
+    history.replaceState(history.state, '', url);
+  }
   document.body.dataset.desktopPage = 'library';
   const rail = createApplicationRail();
   markApplicationPage(rail, 'library');
@@ -75,12 +79,10 @@ export function mountDesktopShell(options: {
   };
   decorateApplicationHeader(header);
   mountWindowChrome(header);
-  const homeMusic = new HomeMusic(header, options.music);
+  new HomeMusic(header, options.music);
   const audioPage = new AudioPage(() => show('library'), options.previewUi);
   const downloads = isWeb ? (adoptStartupDownloads() ?? new DownloadPage()) : undefined;
-  downloads?.setReady(true);
   let resumeAudioPage: (() => void) | undefined;
-  (window as unknown as { arkreaderHomeMusic: HomeMusic }).arkreaderHomeMusic = homeMusic;
   const resources = document.createElement('section');
   resources.id = 'desktop-resources';
   resources.className = 'desktop-page';
@@ -102,17 +104,16 @@ export function mountDesktopShell(options: {
         ><small id="storage-files">原始资源包与内置文件，多个剧情可共用</small>
       </article>
       <article>
-        <span>已解包缓存</span><strong id="storage-reusable">待统计</strong
-        ><small>已生成的界面、图片和音乐，下次直接复用</small>
+        <span>索引与文本</span><strong id="storage-index">待统计</strong
+        ><small>目录、剧情文本与校验信息</small>
       </article>
       <article>
-        <span>临时文件</span><strong id="storage-temp">待统计</strong
-        ><small id="storage-temp-hint">本次运行生成的文件，退出应用自动清理</small>
+        <span>运行临时数据</span><strong id="storage-temp">待统计</strong
+        ><small id="storage-temp-hint">播放准备清单、历史索引扫描文件，退出应用后自动清理</small>
       </article>
     </div>
     <p class="desktop-storage-note">
-      <span id="storage-stories"></span> · <span id="storage-version"></span> ·
-      <span id="storage-index">索引数据：待统计</span>
+      <span id="storage-stories"></span> · <span id="storage-version"></span>
     </p>
     <p class="storage-protection-note">以下清理均保留设置、收藏和阅读记录。</p>
     <article class="desktop-card library-location">
@@ -124,65 +125,33 @@ export function mountDesktopShell(options: {
           打开文件夹 ${externalArrow}
         </button>
       </div>
-      <p>资料库保存在系统用户目录，更新程序不影响已下载资源。</p>
+      <p>
+        资料库保存原始资源包、剧情文本和索引；图片、声音及影片按需加载到内存。更新程序不影响已下载资源。
+      </p>
     </article>
-    <article class="desktop-card cache-policy">
-      <div>
-        <h2>清理剧情解包缓存</h2>
-        <p id="storage-reclaimable">可清理缓存：待统计</p>
-        <dl class="cache-policy-scope">
-          <div>
-            <dt>删除</dt>
-            <dd>剧情图片、音频、视频等闲置的解包文件和转换结果。</dd>
-          </div>
-          <div>
-            <dt>保留</dt>
-            <dd>原始下载包，以及常用界面、字体、封面和主页音乐的缓存。</dd>
-          </div>
-        </dl>
-        <p class="cache-policy-effect">下次播放或查看图片时，按需从原始包重新生成。</p>
+    <article class="desktop-card resource-cleanup">
+      <div class="resource-cleanup-main">
+        <div>
+          <h2>删除不再需要的原始包</h2>
+          <p id="storage-unused">可删除原始包：待统计</p>
+          <dl class="cache-policy-scope">
+            <div>
+              <dt>删除</dt>
+              <dd>未被已下载剧情或基础界面引用的原始包及校验文件。</dd>
+            </div>
+            <div>
+              <dt>保留</dt>
+              <dd>已下载剧情需要的原始包和共用资源。</dd>
+            </div>
+          </dl>
+          <p class="cache-policy-effect">以后再次需要这些包时会重新下载。</p>
+        </div>
+        <button id="resource-prune" data-resource-action>删除不再需要的原始包</button>
       </div>
-      <button id="resource-clear" data-resource-action>清理剧情解包缓存</button>
-    </article>
-    <article class="desktop-card cache-policy">
-      <div>
-        <h2>删除不再需要的原始包</h2>
-        <p id="storage-unused">可删除原始包：待统计</p>
-        <dl class="cache-policy-scope">
-          <div>
-            <dt>删除</dt>
-            <dd>没有任何已下载剧情或常用界面需要的原始包及其校验文件。</dd>
-          </div>
-          <div>
-            <dt>保留</dt>
-            <dd>已下载剧情需要的原始包、共用资源，以及已解包的缓存。</dd>
-          </div>
-        </dl>
-        <p class="cache-policy-effect">
-          与是否解包、是否看过无关。以后再次需要这些包时会重新下载。
-        </p>
+      <div class="resource-cleanup-footer">
+        <p>旧版数据仅在点击并确认后清理。</p>
+        <button id="resource-legacy" data-resource-action>清理旧版数据</button>
       </div>
-      <button id="resource-prune" data-resource-action>删除不再需要的原始包</button>
-    </article>
-    <article class="desktop-card cache-policy">
-      <div>
-        <h2>清空全部解包缓存</h2>
-        <p>用于排查界面、图片或声音异常。</p>
-        <dl class="cache-policy-scope">
-          <div>
-            <dt>删除</dt>
-            <dd>界面和播放素材的全部解包缓存，包括字体、封面、音乐、剧情图片和影片。</dd>
-          </div>
-          <div>
-            <dt>保留</dt>
-            <dd>所有原始下载包；仍在使用的生成文件在退出应用后释放。</dd>
-          </div>
-        </dl>
-        <p class="cache-policy-effect">
-          下次使用时重新解包和转换，加载会变慢。原始包还在就无需重新下载。
-        </p>
-      </div>
-      <button id="resource-rebuild" data-resource-action>清空全部解包缓存</button>
     </article>
     <p class="storage-protection-note">
       要删除某段或整章剧情的下载，请使用上方的“管理已下载剧情”。
@@ -297,7 +266,6 @@ export function mountDesktopShell(options: {
     scanBusy = false,
     scanQueued = false,
     storageSeen = false,
-    reclaimableBytes: number | null = null,
     unusedBytes: number | null = null,
     refreshGeneration = 0,
     noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -310,14 +278,21 @@ export function mountDesktopShell(options: {
   }
   function controls() {
     for (const button of resources.querySelectorAll<HTMLButtonElement>('[data-resource-action]'))
-      button.disabled =
-        busy ||
-        jobRunning ||
-        (button.id === 'resource-clear' && reclaimableBytes === 0) ||
-        (button.id === 'resource-prune' && unusedBytes === 0);
+      button.disabled = busy || jobRunning || (button.id === 'resource-prune' && unusedBytes === 0);
     $<HTMLButtonElement>('resource-refresh').disabled = scanBusy;
   }
-  function show(page: ApplicationPage) {
+  const pagePane = (page: ApplicationPage) =>
+    page === 'resources'
+      ? resources
+      : page === 'about'
+        ? about
+        : page === 'audio'
+          ? audioPage.root
+          : page === 'downloads'
+            ? downloads?.root
+            : document.querySelector<HTMLElement>('#app > main');
+  const show = (page: ApplicationPage) => applyPage(page);
+  function applyPage(page: ApplicationPage) {
     if (page === 'downloads' && !downloads) return;
     const previous = document.body.dataset.desktopPage;
     if (page === previous) {
@@ -325,6 +300,8 @@ export function mountDesktopShell(options: {
         options.leave();
       return;
     }
+    const oldPane = pagePane(previous as ApplicationPage);
+    if (oldPane) cancelUiMotion(oldPane);
     let resume: (() => void) | undefined;
     if (previous === 'audio' && resumeAudioPage) {
       if (page === 'library') resume = resumeAudioPage;
@@ -336,7 +313,7 @@ export function mountDesktopShell(options: {
     document.body.dataset.desktopPage = page;
     if (isWeb) {
       const url = new URL(location.href);
-      if (page === 'downloads') url.searchParams.set('page', 'downloads');
+      if (page === 'downloads') url.searchParams.set('page', page);
       else url.searchParams.delete('page');
       history.replaceState(history.state, '', url);
     }
@@ -346,16 +323,30 @@ export function mountDesktopShell(options: {
     if (downloads) downloads.root.hidden = page !== 'downloads';
     audioPage.setPlaying(!!resumeAudioPage);
     markApplicationPage(rail, page);
+    document.dispatchEvent(
+      new CustomEvent('arkreader-application-page', { detail: { page, previous } }),
+    );
     window.scrollTo(0, 0);
     resume?.();
+    // Keep the rail/header stable. Authored catalog pages own their entry
+    // clips; plain application panes share the common panel fade.
+    const pane = pagePane(page);
+    if (
+      pane &&
+      !(
+        page === 'library' &&
+        (document.body.classList.contains('playing') ||
+          document.querySelector('.native-catalog-host:not([hidden])'))
+      )
+    )
+      void fadeUi(pane, true, dialogFadeMs, 0);
     if (page === 'audio') audioPage.focus();
     if (page === 'resources') void refresh();
   }
   document.addEventListener('arkreader-show-library', () => show('library'));
   if (initialPage !== 'library') show(initialPage);
   for (const button of rail.querySelectorAll<HTMLButtonElement>('button[data-page]'))
-    button.onclick = () =>
-      show(button.dataset.page as 'library' | 'resources' | 'audio' | 'about' | 'downloads');
+    button.onclick = () => show(button.dataset.page as ApplicationPage);
   function displayStatus(data: Status) {
     versions.update(data.resourceUpdate);
     $('storage-stories').textContent = `目录共 ${data.storyPlayerScripts.toLocaleString()} 段剧情`;
@@ -380,21 +371,12 @@ export function mountDesktopShell(options: {
     if (data.scanned) storageSeen = true;
     $('storage-original').textContent = formatBytes(data.originalBytes);
     $('storage-temp').textContent = formatBytes(data.temporaryBytes);
-    $('storage-temp-hint').textContent = data.inUseBytes
-      ? `其中 ${formatBytes(data.inUseBytes)} 仍在使用，退出应用后释放`
-      : '本次运行生成的文件，退出应用自动清理';
-    $('storage-reusable').textContent = formatBytes(data.reusableBytes);
-    $('storage-index').textContent = '索引数据：' + formatBytes(data.indexBytes);
+    $('storage-index').textContent = formatBytes(data.indexBytes);
     $('storage-unused').textContent =
       data.unusedBytes === 0
         ? '暂无可删除的多余原始包'
         : '可删除原始包：' + formatBytes(data.unusedBytes);
-    reclaimableBytes = data.reclaimableBytes;
     unusedBytes = data.unusedBytes;
-    $('storage-reclaimable').textContent =
-      reclaimableBytes === 0
-        ? '暂无可清理的剧情解包缓存'
-        : '可清理缓存：' + formatBytes(reclaimableBytes);
     controls();
     $('storage-files').textContent =
       data.originalFiles === null
@@ -460,43 +442,38 @@ export function mountDesktopShell(options: {
   );
   for (const [id, scope, title, detail, finished] of [
     [
-      'resource-clear',
-      'optional',
-      '清理剧情解包缓存？',
-      '删除：剧情图片、音频、视频等闲置的解包文件和转换结果。\n保留：原始下载包、常用界面、字体、封面和主页音乐缓存，以及设置、收藏和阅读记录。\n下次播放或查看图片时，从原始包按需重新生成。',
-      '剧情解包缓存已清理，原始下载包和常用界面缓存已保留。',
-    ],
-    [
       'resource-prune',
       'unused',
       '删除不再需要的原始包？',
-      '删除：没有任何已下载剧情或常用界面需要的原始包及其校验文件。\n保留：已下载剧情需要的包、共用资源、已解包缓存，以及设置、收藏和阅读记录。\n与是否解包、是否看过无关。以后再次需要这些包时会重新下载。',
-      '多余原始包已删除，已下载剧情需要的包和已解包缓存已保留。',
+      '删除：未被已下载剧情或基础界面引用的原始包及校验文件。\n保留：已下载剧情需要的包、共用资源，以及设置、收藏和阅读记录。\n以后再次需要这些包时会重新下载。',
+      '多余原始包已删除，已下载剧情需要的包已保留。',
     ],
     [
-      'resource-rebuild',
-      'rebuild',
-      '清空全部解包缓存？',
-      '删除：界面和播放素材的全部解包缓存，包括字体、封面、音乐、剧情图片和影片。\n保留：所有原始下载包，以及设置、收藏和阅读记录。仍在使用的生成文件在退出应用后释放。\n下次使用时重新解包和转换，加载会变慢。原始包还在就无需重新下载。',
-      '解包缓存已清空，原始下载包已保留。下次使用时会重新生成。',
+      'resource-legacy',
+      'legacy',
+      '清理旧版数据？',
+      '仅删除旧版本生成的解包和转换缓存。\n保留：原始资源包、下载记录、资料库索引、设置、收藏和阅读记录。\n此操作不会清理当前使用的资源。',
+      '旧版数据已清理，原始资源包、下载记录和阅读记录已保留。',
     ],
   ] as const)
     $(id).onclick = () =>
       void action(async () => {
         if (!(await confirmAction(title, detail, '确认清理'))) return;
+        if (scope === 'unused') document.dispatchEvent(new Event('arkreader-release-idle-ui'));
         try {
-          const result = await prepareRemoteOperation<{ removedBytes: number }>(
-            '/api/storage/cleanup',
-            { scope },
-            new AbortController().signal,
-            (state) => message(state.message),
+          const result = await prepareRemoteOperation<{
+            removedBytes: number;
+            removedFiles: number;
+          }>('/api/storage/cleanup', { scope }, new AbortController().signal, (state) =>
+            message(state.message),
           );
-          message(`已清理 ${formatBytes(result.removedBytes)}。${finished}`);
+          message(
+            scope === 'legacy' && !result.removedFiles
+              ? '没有需要清理的旧版数据。'
+              : `已清理 ${formatBytes(result.removedBytes)}。${finished}`,
+          );
         } finally {
-          // A cancelled or failed cleanup may already have removed some files.
-          if (scope !== 'unused')
-            document.dispatchEvent(new Event('arkreader-gallery-cache-cleared'));
-          document.dispatchEvent(new Event('arkreader-downloads-changed'));
+          if (scope === 'unused') document.dispatchEvent(new Event('arkreader-downloads-changed'));
         }
       });
   function displayPath(path: string) {

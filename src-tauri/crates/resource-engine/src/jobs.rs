@@ -7,7 +7,7 @@ use std::{
     future::Future,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -16,6 +16,7 @@ pub struct Jobs {
     sequence: AtomicU64,
     entries: Mutex<BTreeMap<String, Arc<Progress>>>,
     root: CancellationToken,
+    media: Mutex<Weak<crate::media::MediaStore>>,
 }
 impl Jobs {
     pub fn new(root: CancellationToken) -> Self {
@@ -23,7 +24,19 @@ impl Jobs {
             sequence: AtomicU64::new(1),
             entries: Mutex::new(BTreeMap::new()),
             root,
+            media: Mutex::new(Weak::new()),
         }
+    }
+    pub fn while_idle(&self, action: impl FnOnce()) -> bool {
+        let entries = self.entries.lock().unwrap();
+        if entries.values().any(|j| j.running()) {
+            return false;
+        }
+        action();
+        true
+    }
+    pub fn bind(&self, media: &Arc<crate::media::MediaStore>) {
+        *self.media.lock().unwrap() = Arc::downgrade(media);
     }
     pub fn create(&self, kind: Kind, automatic: bool) -> Result<Arc<Progress>> {
         let mut entries = self.entries.lock().unwrap();
@@ -60,11 +73,15 @@ impl Jobs {
     where
         F: Future<Output = Result<Value>> + Send + 'static,
     {
+        let media = self.media.lock().unwrap().clone();
         tokio::spawn(async move {
             let result = std::panic::AssertUnwindSafe(work)
                 .catch_unwind()
                 .await
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("资源处理任务意外中断，请重试。")));
+            if let (Ok(value), Some(media)) = (&result, media.upgrade()) {
+                media.retain(&job.id, value);
+            }
             job.finish(result);
         });
     }
@@ -91,5 +108,16 @@ impl Jobs {
         for job in self.entries.lock().unwrap().values() {
             job.cancel();
         }
+    }
+    pub fn cancel_view(&self) -> Vec<String> {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .values()
+            .filter(|job| matches!(job.kind, Kind::Prepare | Kind::HomeMusic | Kind::Catalog))
+            .map(|job| {
+                job.cancel();
+                job.id.clone()
+            })
+            .collect()
     }
 }

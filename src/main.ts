@@ -33,7 +33,8 @@ import { desktop, isNative, isMobile, isWeb, setDesktopPlaying } from './app/pla
 import { mountMobilePlatform } from './app/mobile';
 import { mountDesktopShell } from './app/desktop-shell';
 import { ResumePrompt } from './app/resume-prompt';
-import { LoadingView } from './app/loading-view';
+import { confirmPlaybackWarnings } from './app/playback-notice';
+import { applicationLoadingView } from './app/loading-view';
 import { loadingProgress } from './app/loading-progress';
 import { ReadingShelf } from './app/reading-shelf';
 import './app/library-layout.css';
@@ -45,7 +46,7 @@ import { loadWidgetProfile, NativePrompt, NativeVolumeSlider } from './player/na
 import { installSettingsWidgets } from './player/native-settings-widgets';
 import { setControlLabel } from './player/control-label';
 import { prtsCursor } from './app/prts-cursor';
-import { InterfaceAudio, mountInterfaceSounds } from './app/interface-audio';
+import { applicationInterfaceAudio, mountInterfaceSounds } from './app/interface-audio';
 import { StoryCacheView } from './app/story-cache-view';
 import { ScriptCompatibilityError } from './core/script-compatibility';
 import { restorePosition, RestoringVideo, type PlaybackTarget } from './player/restore-position';
@@ -56,6 +57,7 @@ import './app/mobile.css';
 import { mountApplicationControls, syncApplicationControl } from './app/native-controls';
 import { copyStoryLink, storyShareUrl } from './app/story-share';
 import { applicationHeader } from './app/application-chrome';
+import { setPromptVisible } from './app/ui-motion';
 
 if (isNative && !document.getElementById('startup-root')) {
   await invoke('app_retry');
@@ -208,7 +210,7 @@ const scriptView = new ScriptView(
 void prtsCursor()
   .load()
   .catch((error) => console.warn(String(error)));
-const interfaceAudio = new InterfaceAudio();
+const interfaceAudio = applicationInterfaceAudio();
 mountInterfaceSounds(interfaceAudio);
 void interfaceAudio.load().catch((error) => console.warn(String(error)));
 document.addEventListener('arkreader-resource-idle', () => {
@@ -216,7 +218,7 @@ document.addEventListener('arkreader-resource-idle', () => {
 });
 const playbackSettings = mountPlaybackSettings($<HTMLDialogElement>('reading-settings'));
 $('playback-surface').append($('reading-settings'));
-const loadingView = new LoadingView();
+const loadingView = applicationLoadingView();
 const resumePrompt = new ResumePrompt();
 let pendingPlayback: { story: string; controller: AbortController } | undefined;
 const selectedCaption = document.createElement('p');
@@ -466,6 +468,8 @@ function releasePlayback(keep?: PlaybackResources): Promise<void> {
   nativeNavigation.clear();
   storyBackInput.clear();
   skipView.clear();
+  setPromptVisible($('paused'), false, true);
+  setPromptVisible($('ended'), false, true);
   cancelGesture();
   keyboardQuick.cancel();
   quickNotice.clear();
@@ -647,6 +651,17 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
       total: 0,
     });
     if (!retained) await prepareNativeWidgets(signal);
+    if (
+      !retained &&
+      !(await confirmPlaybackWarnings(pack, signal, catalogView.label(story) ?? story, () => {
+        void newAudio!.unlock().catch(() => {});
+      }))
+    ) {
+      if (!signal.aborted) returnToLibrary();
+      return;
+    }
+    signal.throwIfAborted();
+    if (waitForGesture && newAudio.context.state === 'running') waitForGesture = false;
     // Built-in graphics are downloaded/extracted by profile on a cold library.
     // Construct image-bearing panels only after that request has succeeded.
     historyView ??= new HistoryView(
@@ -666,7 +681,7 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
       /* Storage is optional. */
     }
     newHost = new StandaloneStoryHost();
-    const soundtracks = new Map<string, AudioBuffer>();
+    const soundtracks = new Map<string, import('./player/stream-audio').AudioClip>();
     for (const asset of Object.values(pack.assets)) {
       if (asset.kind !== 'video' || !asset.audio) continue;
       const sound = newAudio.buffers.get(asset.audio.url);
@@ -739,9 +754,9 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     $('story-note').textContent = '点击画面或按空格推进 · 按住 Ctrl 32× 快进';
     $('intro').hidden = true;
     $('player-panel').hidden = false;
-    $('ended').hidden = true;
+    setPromptVisible($('ended'), false, true);
     $('error').hidden = true;
-    $('paused').hidden = true;
+    setPromptVisible($('paused'), false, true);
     document.body.classList.add('playing');
     hiddenUI = false;
     normalAutoBeforeHide = false;
@@ -752,10 +767,7 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     newAudio.setVolume(Number($<HTMLInputElement>('volume').value) / 100);
     let resumeNotice = '';
     if (waitForGesture) newPlayer.setPaused(true);
-    if (target?.position && target.position.script !== newPlayer.scriptIdentity) {
-      resumeNotice = '剧情内容已更新，上次位置不再适用，已从头播放。';
-      newPlayer.tick(0);
-    } else if (
+    if (
       target &&
       (target.position || target.percent !== undefined || target.commandIndex !== undefined)
     ) {
@@ -818,19 +830,19 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     if (!retained) preloadNext(story);
     clearSeeking();
     $<HTMLCanvasElement>('canvas').focus();
-    // Local-only inspection surface for deterministic browser integration tests.
-    (window as unknown as { arkreader: unknown }).arkreader = {
-      get player() {
-        return player;
-      },
-      get audio() {
-        return audio;
-      },
-      get renderer() {
-        return renderer;
-      },
-      interfaceAudio,
-    };
+    if (__ARKREADER_VERIFY__)
+      (window as unknown as { arkreader: unknown }).arkreader = {
+        get player() {
+          return player;
+        },
+        get audio() {
+          return audio;
+        },
+        get renderer() {
+          return renderer;
+        },
+        interfaceAudio,
+      };
   } catch (error) {
     if (signal.aborted) return;
     if (isMobile) await stageFullscreen.exit();
@@ -864,7 +876,9 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
 }
 
 function saveReadingProgress(): void {
-  if (player) readingShelf.update(player.pack.id, player.viewingProgress.value, player.position);
+  if (player) {
+    readingShelf.update(player.pack.id, player.viewingProgress.value, player.position);
+  }
 }
 function sync(): void {
   if (!player) return;
@@ -905,7 +919,7 @@ function sync(): void {
         .padStart(2, '0')}:${Math.floor(player.time % 60)
         .toString()
         .padStart(2, '0')}`;
-  $('paused').hidden = !player.paused;
+  setPromptVisible($('paused'), player.paused);
   const videoNeedsGesture = player.host.video?.needsGesture;
   $('paused').querySelector('h2')!.textContent = videoNeedsGesture
     ? '点击播放影片'
@@ -916,7 +930,7 @@ function sync(): void {
     $('resume'),
     videoNeedsGesture ? '播放影片' : sharedGesturePending ? '开始阅读' : '继续播放',
   );
-  $('ended').hidden = !player.finished;
+  setPromptVisible($('ended'), player.finished);
   if (player.finished) {
     const state = nextResources?.state;
     const text = nextResources?.ready
@@ -1443,7 +1457,9 @@ const readingShelf = new ReadingShelf(
   (id, target) => {
     if (catalogView.select(id)) void start(target);
   },
-  (ledger) => catalogView.setReadingProgress(ledger),
+  (ledger) => {
+    catalogView.setReadingProgress(ledger);
+  },
 );
 const storyCache = new StoryCacheView(
   (ids) => catalogView.setCachedStories(ids),

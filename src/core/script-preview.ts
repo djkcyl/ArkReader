@@ -1,5 +1,5 @@
 import { parseScript } from './parser';
-import { scriptIdentity, type PlaybackPosition } from './playback-position';
+import { matchesScriptIdentity, type PlaybackPosition } from './playback-position';
 import { translateText } from './text-variables';
 import { readingMarkup } from './sticker-color';
 
@@ -8,7 +8,7 @@ export interface ScriptSource {
   variables: Record<string, unknown>;
 }
 export function previewAt(source: ScriptSource, position: PlaybackPosition, nickname: string) {
-  if (scriptIdentity(source.script, source.variables) !== position.script) return;
+  if (!matchesScriptIdentity(position.script, source.script, source.variables)) return;
   const command = parseScript(source.script, source.variables)[position.index];
   if (!command) return;
   const plain = (value: unknown) => {

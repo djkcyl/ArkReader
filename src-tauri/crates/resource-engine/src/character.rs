@@ -1,10 +1,10 @@
+use crate::image_plan::ImagePlan;
 use crate::{
     media::{self, AlphaSources, Asset, CharacterLayout, Composition, ImageFile, MediaStore, Rect},
     prefab::{Pointer, RectTransform, Vec2},
     unity::{ObjectId, Unity},
 };
 use anyhow::{ensure, Context, Result};
-use image::RgbaImage;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use unity_rs_core::{serialized::ObjectReference, sprite::Sprite};
@@ -113,19 +113,17 @@ impl SpriteSource<'_> {
             )
         }
     }
-    fn rgba(&self, owner: ObjectId, item: &SpriteItem) -> Result<(RgbaImage, Sprite)> {
+    fn rgba(&self, owner: ObjectId, item: &SpriteItem) -> Result<(ImagePlan, Sprite)> {
         let (id, sprite) = self.sprite(owner, item)?;
         let mut image = media::texture(self.env, media::texture_id(self.env, id, &sprite)?)?;
         if let Some(alpha) = self.alpha(owner, item, id, &sprite)? {
             let alpha = media::texture(self.env, alpha)?;
             let alpha = if alpha.dimensions() != image.dimensions() {
-                media::resize_linear(&alpha, image.width(), image.height())?
+                alpha.resize_linear(image.width(), image.height())?
             } else {
                 alpha
             };
-            for (pixel, alpha) in image.pixels_mut().zip(alpha.pixels()) {
-                pixel[3] = alpha[0];
-            }
+            image = image.with_alpha(&alpha)?;
         }
         Ok((image, sprite))
     }
@@ -153,11 +151,7 @@ impl SpriteSource<'_> {
         } else {
             media::texture_id(self.env, id, &sprite)?
         };
-        let mut image = media::texture(self.env, texture)?;
-        for pixel in image.pixels_mut() {
-            let a = pixel[if split { 0 } else { 3 }];
-            *pixel = image::Rgba([a, a, a, 255]);
-        }
+        let image = media::texture(self.env, texture)?.channel_mask(if split { 0 } else { 3 })?;
         Ok(Some(self.store.image(&image)?))
     }
     fn sources(
@@ -280,7 +274,7 @@ pub fn export(
                     height: group.face_size.y,
                 };
                 (
-                    media::replace_face(&body_image, &face, rect)?,
+                    body_image.replace_face(&face, rect)?,
                     sprite,
                     source.sources(owner, body_item, Some((item, rect)))?,
                     Some(Composition {

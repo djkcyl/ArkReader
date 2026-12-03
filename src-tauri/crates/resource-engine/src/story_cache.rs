@@ -410,6 +410,8 @@ impl Engine {
             data: self.data.clone(),
             index: version.index.clone(),
             source: source.clone(),
+            archives: version.archives.clone(),
+            progress: Some(job.clone()),
         };
         let mut plans = Vec::new();
         let mut requested = BTreeSet::new();
@@ -420,7 +422,9 @@ impl Engine {
             match planning::plan(&stories, id).await {
                 Ok(plan) if plan.missing.is_empty() => {
                     let mut own = plan.wanted.keys().cloned().collect::<BTreeSet<_>>();
-                    own.insert(version.index.stories[id].bundle.clone());
+                    if let Some(route) = version.index.stories.get(id) {
+                        own.insert(route.bundle.clone());
+                    }
                     let summary_id = version
                         .base
                         .metadata
@@ -434,10 +438,15 @@ impl Engine {
                     if let Some(route) = version.index.summaries.get(summary_id) {
                         own.insert(route.bundle.clone());
                     }
+                    let summary = if version.index.summaries.contains_key(summary_id) {
+                        None
+                    } else {
+                        stories.archive_binding(summary_id, true).await?
+                    };
                     let deps = planning::dependencies(&version.index, &own);
                     own.extend(deps);
                     requested.extend(own.iter().cloned());
-                    plans.push((id.clone(), plan, own));
+                    plans.push((id.clone(), plan, own, summary));
                 }
                 Ok(plan) => self.cache_item(
                     &job,
@@ -473,13 +482,41 @@ impl Engine {
             client: client.clone(),
             store: self.store.clone(),
         };
-        for (id, plan, own) in plans {
+        for (id, plan, own, summary) in plans {
             crate::error::checkpoint(&job.cancel)?;
             self.cache_item(&job, &id, "downloading", None)?;
             let result: Result<Vec<PathBuf>> = async {
                 let mut files = source
                     .prefetch(&own.iter().cloned().collect::<Vec<_>>(), 4)
                     .await?;
+                for binding in plan
+                    .script_binding
+                    .iter()
+                    .chain(plan.variable_binding.iter())
+                    .chain(summary.iter())
+                    .chain(plan.supplemental.iter().map(|a| &a.binding))
+                {
+                    let archived = binding
+                        .source(
+                            &self.data,
+                            job.cancel.clone(),
+                            !source.manifest.base_url.is_empty(),
+                        )?
+                        .with_progress(job.clone());
+                    files.extend(
+                        archived
+                            .prefetch(
+                                &archived
+                                    .manifest
+                                    .entries
+                                    .keys()
+                                    .cloned()
+                                    .collect::<Vec<_>>(),
+                                4,
+                            )
+                            .await?,
+                    );
+                }
                 for movie in &plan.historical {
                     let historical = Source::new(
                         self.data.join("cache/historical-movies"),
@@ -498,6 +535,33 @@ impl Engine {
                     {
                         let env = exporter.open(bundle).await?;
                         let keys = keys.clone();
+                        let common = bundle == "avg/[uc]common.ab";
+                        fonts.extend(
+                            crate::runtime::blocking(move || {
+                                if common {
+                                    let mut names = BTreeSet::new();
+                                    for key in keys {
+                                        names.extend(crate::interlude::font_names(&env, &key)?);
+                                    }
+                                    Ok(names)
+                                } else {
+                                    crate::stamp::font_names(&env)
+                                }
+                            })
+                            .await??,
+                        );
+                    }
+                }
+                for (_, (binding, keys)) in plan.recovered_groups() {
+                    let bundle = &binding.route.bundle;
+                    if bundle.starts_with("avg/animatetext/")
+                        || bundle.starts_with("avg/animatedkv/")
+                        || bundle.starts_with("avg/spellsticker/")
+                        || bundle == "avg/[uc]common.ab"
+                    {
+                        let (env, _) = binding
+                            .open(&self.data, &job, !source.manifest.base_url.is_empty())
+                            .await?;
                         let common = bundle == "avg/[uc]common.ab";
                         fonts.extend(
                             crate::runtime::blocking(move || {
@@ -606,5 +670,10 @@ fn record_identity(version: &Version, id: &str, bundles: &BTreeSet<String>) -> R
             ))
         })
         .collect::<Result<Vec<_>>>()?;
-    crate::artifacts::fingerprint(&(&bindings.context, index.stories.get(id), entries))
+    crate::artifacts::fingerprint(&(
+        &bindings.context,
+        index.stories.get(id),
+        entries,
+        version.archives.as_ref().map(|a| a.revision()),
+    ))
 }

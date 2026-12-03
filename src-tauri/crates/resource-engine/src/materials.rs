@@ -53,6 +53,34 @@ pub fn pairs(value: &Value) -> Result<Vec<(Value, Value)>> {
         .collect()
 }
 
+/// Unity uses the shader property default when a material has not overridden it.
+pub fn properties(
+    saved: &Value,
+    shader: &Value,
+) -> Result<(BTreeMap<String, Value>, BTreeMap<String, Value>)> {
+    let mut floats = map(&saved["m_Floats"])?;
+    let mut colors = map(&saved["m_Colors"])?;
+    if let Some(properties) = shader["m_PropInfo"]["m_Props"].as_array() {
+        for property in properties {
+            let Some(name) = property["m_Name"].as_str() else {
+                continue;
+            };
+            match property["m_Type"].as_i64() {
+                Some(2 | 3 | 5) => {
+                    floats
+                        .entry(name.into())
+                        .or_insert_with(|| property["m_DefValue[0]"].clone());
+                }
+                Some(0 | 1) => {
+                    colors.entry(name.into()).or_insert_with(||serde_json::json!({"r":property["m_DefValue[0]"],"g":property["m_DefValue[1]"],"b":property["m_DefValue[2]"],"a":property["m_DefValue[3]"]}));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok((floats, colors))
+}
+
 #[derive(Serialize)]
 pub struct MaterialValues {
     pub floats: BTreeMap<String, Value>,

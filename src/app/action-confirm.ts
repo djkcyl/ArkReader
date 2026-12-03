@@ -1,5 +1,13 @@
 import { loadWidgetProfile, NativePrompt } from '../player/native-widgets';
 import './resume-prompt.css';
+import { stagePoint } from '../player/stage-geometry';
+import { fadeDialog, cancelUiMotion } from './ui-motion';
+
+interface ConfirmOptions {
+  signal?: AbortSignal;
+  cancelLabel?: string;
+  acceptGesture?: () => void;
+}
 
 class ActionConfirm {
   private dialog = document.createElement('dialog');
@@ -10,6 +18,9 @@ class ActionConfirm {
   private resolve?: (accepted: boolean) => void;
   private ready = false;
   private busy = false;
+  private generation = 0;
+  private closing = false;
+  private acceptGesture?: () => void;
 
   constructor() {
     this.dialog.id = 'action-confirm';
@@ -20,7 +31,10 @@ class ActionConfirm {
     this.cancel.textContent = '取消';
     this.dialog.setAttribute('aria-labelledby', this.heading.id);
     this.dialog.setAttribute('aria-describedby', this.detail.id);
-    this.confirm.onclick = () => this.finish(true);
+    this.confirm.onclick = () => {
+      this.acceptGesture?.();
+      void this.finish(true);
+    };
     this.cancel.onclick = () => this.finish(false);
     this.dialog.addEventListener('cancel', (event) => {
       event.preventDefault();
@@ -37,12 +51,26 @@ class ActionConfirm {
     document.getElementById('app')!.append(this.dialog);
   }
 
-  async ask(title: string, detail: string, action: string): Promise<boolean> {
-    if (this.busy) return false;
+  async ask(
+    title: string,
+    detail: string,
+    action: string,
+    options: ConfirmOptions,
+  ): Promise<boolean> {
+    if (this.busy || options.signal?.aborted) return false;
     this.busy = true;
+    const generation = ++this.generation;
+    const preparation = new AbortController();
+    const deadline = setTimeout(() => preparation.abort(), 15000);
+    const abort = () => {
+      preparation.abort(options.signal?.reason);
+      if (generation === this.generation) void this.finish(false, true);
+    };
+    options.signal?.addEventListener('abort', abort, { once: true });
     try {
       if (!this.ready) {
-        const profile = await loadWidgetProfile(AbortSignal.timeout(15000));
+        const profile = await loadWidgetProfile(preparation.signal);
+        if (generation !== this.generation || options.signal?.aborted) return false;
         const content = document.createElement('div');
         content.append(this.heading, this.detail);
         new NativePrompt(this.dialog, profile.dialogs.judge, content, this.confirm, this.cancel);
@@ -54,37 +82,62 @@ class ActionConfirm {
         );
         this.dialog.addEventListener('click', (event) => {
           if (event.target !== this.dialog) return;
-          const rect = this.dialog.getBoundingClientRect();
-          const y = ((event.clientY - rect.top) * 1280) / rect.width;
-          if (event.clientX < rect.left || event.clientX > rect.right || y < top || y > bottom)
-            this.finish(false);
+          const point = stagePoint(this.dialog, event),
+            y = (point.y * 1280) / point.width;
+          if (point.x < 0 || point.x > point.width || y < top || y > bottom) this.finish(false);
         });
         this.ready = true;
       }
+      clearTimeout(deadline);
       this.heading.textContent = title;
+      this.acceptGesture = options.acceptGesture;
       this.detail.textContent = detail;
       this.confirm.querySelector('.native-prompt-button-label')!.textContent = action;
+      this.cancel.querySelector('.native-prompt-button-label')!.textContent =
+        options.cancelLabel ?? '取消';
+      (document.fullscreenElement ?? document.getElementById('app')!).append(this.dialog);
       return await new Promise<boolean>((resolve) => {
         this.resolve = resolve;
         this.dialog.showModal();
-        this.cancel.focus();
+        void fadeDialog(this.dialog, true, 0).then((shown) => {
+          if (shown && generation === this.generation) this.cancel.focus();
+        });
       });
     } finally {
-      this.busy = false;
+      clearTimeout(deadline);
+      options.signal?.removeEventListener('abort', abort);
+      if (generation === this.generation) {
+        this.busy = false;
+        this.acceptGesture = undefined;
+      }
     }
   }
 
-  private finish(accepted: boolean): void {
+  private async finish(accepted: boolean, immediate = false): Promise<void> {
+    if (this.closing && !immediate) return;
+    if (!this.resolve) return;
+    this.closing = true;
+    const generation = this.generation;
+    if (immediate) cancelUiMotion(this.dialog);
+    else if (this.dialog.open && !(await fadeDialog(this.dialog, false))) return;
+    if (generation !== this.generation) return;
     const resolve = this.resolve;
     this.resolve = undefined;
+    this.closing = false;
     if (this.dialog.open) this.dialog.close();
     resolve?.(accepted);
   }
 }
 
 let prompt: ActionConfirm | undefined;
-export function confirmAction(title: string, detail: string, action = '确认'): Promise<boolean> {
-  return (prompt ??= new ActionConfirm()).ask(title, detail, action).catch((error) => {
+export function confirmAction(
+  title: string,
+  detail: string,
+  action = '确认',
+  options: ConfirmOptions = {},
+): Promise<boolean> {
+  return (prompt ??= new ActionConfirm()).ask(title, detail, action, options).catch((error) => {
+    if (options.signal?.aborted) return false;
     const notice = document.getElementById('resource-message');
     if (notice) {
       notice.textContent = '确认窗口加载失败，请稍后重试。';

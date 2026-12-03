@@ -18,9 +18,18 @@ use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     sync::Arc,
 };
+pub(crate) fn supports_bundle_names(manifest: &crate::source::Manifest) -> bool {
+    [
+        "avg/[uc]common.ab",
+        "arts/avg_shader_profile.ab",
+        ui::widgets::SETTINGS,
+    ]
+    .into_iter()
+    .chain(ui::application::BUNDLES)
+    .all(|name| manifest.entries.contains_key(name))
+}
 impl Engine {
     pub(crate) async fn table(index: &Index, source: &Source, name: &str) -> Result<Vec<u8>> {
         let routes = index
@@ -80,17 +89,19 @@ impl Engine {
             bundles
                 .iter()
                 .map(|name| {
-                    let e = &source.manifest.entries[name];
-                    (name, e.content_identity())
+                    let e = source.manifest.entries.get(name).with_context(|| {
+                        format!("资源清单缺少必要资源：{name}。请切换资源来源，或等待新版适配。")
+                    })?;
+                    Ok((name, e.content_identity()))
                 })
-                .collect::<Vec<_>>(),
+                .collect::<Result<Vec<_>>>()?,
             index.routes.get(ui::application::LOADING),
             index.routes.get(ui::cursor::RESOURCE),
         ))?;
         job.phase(Phase::Ui, "读取已缓存的界面…", 0, 6, "字体、按钮与公共画面");
         let saved = self
             .artifacts
-            .restore_shared("ui", &ui_key, &self.runtime, &job.cancel)
+            .restore_shared("ui", &ui_key, &job.cancel)
             .await?;
         job.extra("interfaceCacheHit", json!(saved.is_some()));
         let (profile, mut filters, mut blocker, mut files) = if let Some(saved) = saved {
@@ -164,28 +175,22 @@ impl Engine {
             let mut value = json!({"profile":profile,"filters":filters,"blocker":blocker});
             let mut files = Vec::new();
             artifacts::media_files(&value, &mut files);
-            for entry in fs::read_dir(&self.store.directory)? {
-                let entry = entry?;
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if entry.file_type()?.is_file() && name.starts_with("native-") {
-                    files.push(format!("media/{name}"));
-                    if name.ends_with(".json") {
-                        let data: Value = serde_json::from_slice(&fs::read(entry.path())?)?;
-                        artifacts::media_files(&data, &mut files);
-                    }
+            for name in self
+                .store
+                .names()
+                .into_iter()
+                .filter(|n| n.starts_with("native-"))
+            {
+                files.push(format!("media/{name}"));
+                if name.ends_with(".json") {
+                    let data: Value = serde_json::from_slice(&self.store.metadata(&name)?)?;
+                    artifacts::media_files(&data, &mut files);
                 }
             }
             let files = files.into_iter().collect::<BTreeSet<_>>();
             value["files"] = json!(files);
             self.artifacts
-                .store_shared(
-                    "ui",
-                    &ui_key,
-                    &self.runtime,
-                    files.iter().cloned().collect(),
-                    value,
-                    &job.cancel,
-                )
+                .store_shared("ui", &ui_key, value, &job.cancel)
                 .await?;
             (profile, filters, blocker, files)
         };
@@ -208,8 +213,12 @@ impl Engine {
         let metadata = Metadata::load(&self.data, index, source).await?;
         let catalog = catalog::build(index, &metadata)?;
         let mut artwork: BTreeMap<String, Vec<(String, Art)>> = BTreeMap::new();
+        let mut cover_sources = BTreeMap::new();
         for group in &catalog.groups {
             if let Some(binding) = artwork::binding(index, group)? {
+                if matches!(binding, Art::ActivityEntry(_)) {
+                    cover_sources.insert(group.id.clone(), "activity-entry".into());
+                }
                 artwork
                     .entry(binding.bundle().into())
                     .or_default()
@@ -272,7 +281,7 @@ impl Engine {
             ))?;
             let rendered = if let Some(value) = self
                 .artifacts
-                .restore_shared("covers", &key, &self.runtime, &job.cancel)
+                .restore_shared("covers", &key, &job.cancel)
                 .await?
             {
                 serde_json::from_value::<BTreeMap<String, ImageFile>>(value)?
@@ -290,10 +299,8 @@ impl Engine {
                 })
                 .await??;
                 let value = serde_json::to_value(&rendered)?;
-                let mut files = Vec::new();
-                artifacts::media_files(&value, &mut files);
                 self.artifacts
-                    .store_shared("covers", &key, &self.runtime, files, value, &job.cancel)
+                    .store_shared("covers", &key, value, &job.cancel)
                     .await?;
                 rendered
             };
@@ -314,6 +321,7 @@ impl Engine {
             filters,
             blocker,
             covers,
+            cover_sources,
             bundles,
             files,
         })

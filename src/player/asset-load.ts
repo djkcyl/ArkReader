@@ -1,3 +1,5 @@
+import { commonUiFont, isCommonUiFont } from '../app/ui-resources';
+
 /** Decoding may finish after its story is cancelled. Never publish such data. */
 export function abortable<T>(
   task: Promise<T>,
@@ -59,12 +61,70 @@ function acquireImageSlot(signal?: AbortSignal): Promise<() => void> {
   });
 }
 
-export async function loadImage(url: string, signal?: AbortSignal): Promise<HTMLImageElement> {
+export type RasterImage =
+  | HTMLImageElement
+  | (HTMLCanvasElement & {
+      src: string;
+      readonly naturalWidth: number;
+      readonly naturalHeight: number;
+    });
+export function releaseRasterImage(image: unknown): void {
+  if (image instanceof HTMLCanvasElement) image.width = image.height = 0;
+  else if (image instanceof HTMLImageElement) image.src = '';
+}
+
+export async function loadImage(url: string, signal?: AbortSignal): Promise<RasterImage> {
   signal?.throwIfAborted();
   const release = await acquireImageSlot(signal);
   try {
     signal?.throwIfAborted();
+    if (new URL(url, location.href).pathname.includes('/media/')) {
+      const response = await fetch(url.replace('/media/', '/media/pixels/'), { signal });
+      if (!response.ok) throw Error(await response.text());
+      if (response.headers.get('content-type')?.startsWith('application/x-ark-rgba')) {
+        const bytes = await response.arrayBuffer();
+        signal?.throwIfAborted();
+        const header = new DataView(bytes);
+        const width = header.getUint32(0, true),
+          height = header.getUint32(4, true);
+        if (
+          !width ||
+          !height ||
+          width * height > 64 * 1024 * 1024 ||
+          bytes.byteLength !== 8 + width * height * 4
+        )
+          throw Error('图像像素数据不完整');
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        canvas
+          .getContext('2d')!
+          .putImageData(new ImageData(new Uint8ClampedArray(bytes, 8), width, height), 0, 0);
+        Object.defineProperties(canvas, {
+          naturalWidth: { get: () => canvas.width },
+          naturalHeight: { get: () => canvas.height },
+          src: {
+            get: () => url,
+            set: (value: string) => {
+              if (!value) canvas.width = canvas.height = 0;
+            },
+          },
+        });
+        return canvas as RasterImage;
+      }
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const image = new Image();
+      try {
+        image.src = objectUrl;
+        await abortable(image.decode(), signal, () => image.removeAttribute('src'));
+        signal?.throwIfAborted();
+        return image;
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    }
     const image = new Image();
+    image.crossOrigin = 'anonymous';
     image.src = url;
     await abortable(image.decode(), signal, () => image.removeAttribute('src'));
     signal?.throwIfAborted();
@@ -80,6 +140,7 @@ export async function loadImage(url: string, signal?: AbortSignal): Promise<HTML
 const fontReleases = new WeakMap<FontFace, () => void>();
 /** A registered font belongs to the loading story even before its await resumes. */
 export function releaseFont(font: FontFace): void {
+  if (isCommonUiFont(font)) return;
   const release = fontReleases.get(font);
   if (release) release();
   else document.fonts.delete(font);
@@ -91,6 +152,8 @@ export async function loadFont(
   signal?: AbortSignal,
 ): Promise<FontFace> {
   signal?.throwIfAborted();
+  const shared = commonUiFont(family, url);
+  if (shared) return shared;
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error('字体加载失败：' + family);
   const bytes = await response.arrayBuffer();

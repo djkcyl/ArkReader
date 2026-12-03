@@ -2,14 +2,15 @@ import { previewAt, type ScriptSource } from '../core/script-preview';
 import type { PlaybackPosition } from '../core/playback-position';
 
 export interface ReadingPreview {
-  state: 'loading' | 'ready' | 'changed' | 'unavailable';
+  state: 'loading' | 'ready' | 'changed' | 'unverified' | 'unavailable';
   speaker: string;
   text: string;
 }
 export function previewText(preview?: ReadingPreview): string {
   if (!preview) return '';
   if (preview.state === 'loading') return '正在读取台词…';
-  if (preview.state === 'changed') return '剧情内容已更新';
+  if (preview.state === 'changed') return '剧情内容与保存时不同';
+  if (preview.state === 'unverified') return '无法核对上次保存的位置';
   if (preview.state === 'unavailable') return '暂时无法读取台词';
   return preview.speaker ? `${preview.speaker}：${preview.text}` : preview.text;
 }
@@ -45,7 +46,14 @@ export class ReadingPreviews {
           this.sources.set(id, source);
         }
         const value = previewAt(await source, position, nickname);
-        Object.assign(preview, value ? { ...value, state: 'ready' } : { state: 'changed' });
+        Object.assign(
+          preview,
+          value
+            ? { ...value, state: 'ready' }
+            : {
+                state: position.script.startsWith('v2:') ? 'changed' : 'unverified',
+              },
+        );
       } catch {
         this.sources.delete(id);
         preview.state = 'unavailable';

@@ -1,4 +1,4 @@
-import type { PlaybackPosition } from '../core/playback-position';
+import { positionMismatchNotice, type PlaybackPosition } from '../core/playback-position';
 import type { StoryPlayer } from './runtime';
 import type { VideoPort } from './video';
 
@@ -54,9 +54,9 @@ export async function restorePosition(
       commandIndex >= player.scheduler.commands.length)
   )
     throw Error('所选脚本行不存在。');
-  if (saved && saved.script !== player.scriptIdentity) {
+  if (saved && !player.matchesPosition(saved)) {
     player.tick(0);
-    return '剧情内容已更新，上次位置不再适用，已从头播放。';
+    return positionMismatchNotice(saved.script);
   }
   if (exact && !saved) {
     player.tick(0);

@@ -219,14 +219,13 @@ fn generic(
                     width > 0 && height > 0 && (width as u64) * (height as u64) <= 64 * 1024 * 1024,
                     "Invalid item canvas dimensions"
                 );
-                let mut canvas = image::RgbaImage::new(width, height);
                 let offset = sprite.render_data.texture_rect_offset;
-                image::imageops::replace(
-                    &mut canvas,
-                    &image,
+                let canvas = image.canvas(
+                    width,
+                    height,
                     offset.x.round() as i64,
                     height as i64 - image.height() as i64 - offset.y.round() as i64,
-                );
+                )?;
                 result.insert(
                     key.clone(),
                     Asset::Image(Box::new(store.image_asset(&canvas, Some(&sprite))?)),

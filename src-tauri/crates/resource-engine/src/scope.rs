@@ -19,6 +19,7 @@ pub enum StoryKind {
     InterlockEntry,
     InterlockSeason,
     InterlockEnding,
+    CrisisEntry,
 }
 
 static ACTIVITY: LazyLock<Regex> =
@@ -34,6 +35,13 @@ pub fn classify(row: &StoryEntry) -> Option<StoryKind> {
     let key = row.trigger.key.as_deref()?;
     let id = row.id.as_str();
     let kind = row.trigger.kind;
+    if kind == 10 && key.starts_with("rune_season_") && id == format!("obt/rune/{key}/ui_{key}_cc")
+    {
+        return Some(StoryKind::CrisisEntry);
+    }
+    if id == "activities/act1sandbox/level_act1sandbox_entry" && kind == 8 && key == "act1sandbox" {
+        return Some(StoryKind::SandboxEntry);
+    }
     if row.video_resource {
         let capture = ACTIVITY.captures(id)?;
         if kind == 8
@@ -59,6 +67,21 @@ pub fn classify(row: &StoryEntry) -> Option<StoryKind> {
     }
     if kind != 6 {
         return None;
+    }
+    if matches!(
+        (id, key),
+        (
+            "activities/act1sandbox/level_act1sandbox_ending_1",
+            "sandbox_ending"
+        ) | (
+            "activities/act1sandbox/level_act1sandbox_ending_2",
+            "sandbox_ending_a"
+        ) | (
+            "activities/act1sandbox/level_act1sandbox_ending_3",
+            "sandbox_ending_b"
+        )
+    ) {
+        return Some(StoryKind::SandboxPostbattleStory);
     }
     if let Some(capture) = ROGUE.captures(id) {
         if capture[1] == capture[2] {

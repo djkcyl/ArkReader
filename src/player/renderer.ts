@@ -1,3 +1,4 @@
+import type { RasterImage } from './asset-load';
 import { loadFont, loadImage, releaseFont } from './asset-load';
 import { CharacterGlitchRenderer, type GlitchTextures } from './character-glitch-renderer';
 import { bindImageEffect } from './image-effects';
@@ -64,7 +65,7 @@ export class StageRenderer {
   interludeFrames = 0;
   interludeWaveFrames = 0;
   private photoRenderer: PhotoSlotRenderer | null = null;
-  private images = new Map<string, HTMLImageElement>();
+  private images = new Map<string, RasterImage>();
   private stickerLayouts = new Map<string, DialogLines>();
   private shades = new Map<string, HTMLCanvasElement>();
   private glitchRenderer: CharacterGlitchRenderer | null = null;
@@ -285,7 +286,7 @@ export class StageRenderer {
         }),
       );
       if (hasFocus || hasGlitch) {
-        const cache = new Map<string, Promise<HTMLImageElement>>();
+        const cache = new Map<string, Promise<RasterImage>>();
         const read = (ref: { url: string; width: number; height: number }) => {
           let task = cache.get(ref.url);
           if (!task) {
@@ -480,6 +481,7 @@ export class StageRenderer {
     c.translate(640 + v.x, character ? 720 : 360 - v.y);
     if (v.parent) {
       c.translate(v.parent.x, -v.parent.y);
+      if (v.parent.rotationZ) c.rotate((-v.parent.rotationZ * Math.PI) / 180);
       c.scale(v.parent.sx, v.parent.sy);
       c.translate(v.parent.shakeX ?? 0, -(v.parent.shakeY ?? 0));
     }

@@ -3,6 +3,22 @@ interface DownloadPart {
   size: number;
   sha256: string;
 }
+/** Client downloads do not depend on the story engine or its browser features. */
+export function supportsManagedClientDownloads(): boolean {
+  try {
+    return (
+      typeof fetch === 'function' &&
+      typeof ReadableStream === 'function' &&
+      typeof globalThis.crypto?.subtle?.digest === 'function' &&
+      typeof Blob === 'function' &&
+      typeof URL.createObjectURL === 'function' &&
+      typeof AbortController === 'function' &&
+      typeof AbortSignal.prototype.throwIfAborted === 'function'
+    );
+  } catch {
+    return false;
+  }
+}
 export interface ClientPackage {
   id: string;
   name: string;

@@ -5,6 +5,15 @@
   color: #a8bac3;
   line-height: 1.5;
 }
+body.web-entry-shell #app > .brand {
+  position: relative;
+  z-index: 1;
+  background: #202124;
+  color: #e8eef0;
+}
+body.web-entry-shell .brand button {
+  color: #e8eef0;
+}
 body.web-entry-shell .app-scrollbar-thumb,
 body.web-app.startup-page:not(.native-skin) .app-scrollbar-thumb {
   background: #a5c0cd;

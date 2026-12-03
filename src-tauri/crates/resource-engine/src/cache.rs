@@ -369,7 +369,10 @@ impl Cache {
         }
         let mut member = zip.by_index(payload.context("Official resource archive is empty")?)?;
         ensure!(
-            member.name()?.as_ref() == entry.name
+            (member.name()?.as_ref() == entry.name
+                || (expected_sha256.is_some()
+                    && crate::source::logical_bundle_name(member.name()?.as_ref())
+                        == crate::source::logical_bundle_name(&entry.name)))
                 && member.size() == entry.ab_size
                 && !member.is_dir(),
             "Unexpected official resource archive contents"
@@ -406,3 +409,7 @@ pub(crate) fn receipt_path(path: &Path) -> PathBuf {
     receipt.push(".verified.json");
     receipt.into()
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/archive-integrity.rs"]
+mod archive_tests;

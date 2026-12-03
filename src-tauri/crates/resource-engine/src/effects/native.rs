@@ -139,8 +139,28 @@ pub fn build(
         source.checkpoint()?;
         let kind = scene.kind(id)?;
         if kind == 114 {
+            // Post-process profiles/settings are ScriptableObjects, not
+            // components attached to an effect transform.
+            if d["m_GameObject"]["m_PathID"] == 0 {
+                continue;
+            }
             let go = scene.owner(id)?;
             let chain = scene.chain(go)?;
+            if animation
+                .as_ref()
+                .is_some_and(|a| a.get("volumeWeightDefaults").is_some())
+            {
+                if d.get("sharedProfile").is_some() {
+                    continue; // Validated and consumed by blur::volumes below.
+                }
+                if d.get("volumeTrigger").is_some() {
+                    ensure!(
+                        d["antialiasingMode"] == 0 && truth(&d["m_Enabled"]),
+                        "Unsupported composite blur camera mode"
+                    );
+                    continue;
+                }
+            }
             if d.get("_delayTime")
                 .and_then(Value::as_f64)
                 .is_some_and(|v| v != 0.0)
@@ -741,6 +761,9 @@ pub fn build(
     });
     if !trails.is_empty() {
         profile["standaloneTrails"] = json!(trails);
+    }
+    if profile["animation"].get("volumeWeightDefaults").is_some() {
+        profile["blurVolumes"] = super::blur::volumes(scene)?;
     }
     Ok(profile)
 }

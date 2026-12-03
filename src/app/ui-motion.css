@@ -1,0 +1,28 @@
+dialog[data-ui-motion='enter']::backdrop {
+  animation: native-backdrop-enter var(--ui-motion-duration) var(--ui-motion-easing)
+    var(--ui-motion-delay) both;
+}
+dialog[data-ui-motion='exit']::backdrop {
+  animation: native-backdrop-exit var(--ui-motion-duration) var(--ui-motion-easing)
+    var(--ui-motion-delay) both;
+}
+dialog[data-ui-motion-wait]::backdrop {
+  animation: none;
+  opacity: var(--ui-backdrop-from);
+}
+@keyframes native-backdrop-enter {
+  from {
+    opacity: var(--ui-backdrop-from, 0);
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes native-backdrop-exit {
+  from {
+    opacity: var(--ui-backdrop-from, 1);
+  }
+  to {
+    opacity: 0;
+  }
+}

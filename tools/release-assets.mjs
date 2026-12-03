@@ -21,6 +21,7 @@ if (process.argv.includes('--web')) {
   const root = path.resolve('web-dist'),
     files = {};
   const build = JSON.parse(await fs.readFile(path.join(root, 'build.json'), 'utf8'));
+  if (build.verification) throw Error('Verification builds cannot be released.');
   if (build.version !== version || build.sourceCommit !== sourceCommit)
     throw Error('Web build does not match release source');
   if (!/^engine\/[a-f0-9]{64}\/$/.test(build.engine ?? ''))

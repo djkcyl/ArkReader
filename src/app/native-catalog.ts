@@ -1,4 +1,5 @@
 import type { CatalogData } from '../player/catalog-view';
+import { directoryMusic } from './directory-music';
 import {
   resourceRequest,
   prepareRemoteOperation,
@@ -28,6 +29,19 @@ import { renderTransfers, resourceLabel, transferSpeed } from './transfer-labels
 import { renderNativeStoryList, type NativeReview } from './native-story-list';
 import { isMobile } from './platform';
 import { mobileScreen } from './mobile-screen';
+import { CatalogVirtualItems } from './catalog-virtual-items';
+import { resumeWarmView, retainWarmView } from './warm-view';
+import {
+  supplementalDetails,
+  supplementalDescription,
+  type ChapterDetail as StorySet,
+} from './native-catalog-details';
+import {
+  releaseCatalogImages,
+  clearCatalogImages,
+  observeCatalogImages,
+  cloneCatalogArt,
+} from './native-catalog-images';
 
 interface StoryLocation {
   id: string;
@@ -47,22 +61,6 @@ interface StoryLine {
   background: string;
   video: boolean;
   locations: StoryLocation[];
-}
-interface StorySet {
-  id: string;
-  group: string;
-  name: string;
-  kind: number;
-  year: number;
-  order: number;
-  kv: string;
-  title: string;
-  deco?: string;
-  background?: string;
-  scene?: string;
-  description: string;
-  music?: string;
-  video: boolean;
 }
 interface GalleryDisplay {
   id: string;
@@ -133,6 +131,8 @@ export class NativeCatalogView {
   private displayedToolbar = this.toolbar;
   private status = element('div', 'native-catalog-status');
   private data?: NativeData;
+  private generatedDetails: Record<string, StorySet> = {};
+  private unavailableDetailCovers = new Set<string>();
   private painter?: NativeCatalogPainter;
   private preloaded = false;
   private images: Record<string, NativeArt> = {};
@@ -147,6 +147,9 @@ export class NativeCatalogView {
   private backdropTransitioning = false;
   private backdropReady: Promise<void> = Promise.resolve();
   private backdropStart?: () => void;
+  private pendingPoster?: HTMLElement;
+  private switchedAway = false;
+  private virtualPages = new Map<HTMLElement, CatalogVirtualItems>();
   private navigationBusy = false;
   private painting = false;
   private resizePending = false;
@@ -163,6 +166,7 @@ export class NativeCatalogView {
   };
   private trail: State[] = [];
   private controller?: AbortController;
+  private resourceLifetime = new AbortController();
   private pending: Promise<void> = Promise.resolve();
   private generation = 0;
   private width = 1280;
@@ -222,6 +226,17 @@ export class NativeCatalogView {
     this.stage.append(this.page, this.status);
     this.root.append(this.stage);
     host.append(this.root);
+    observeCatalogImages(this.root);
+    document.addEventListener('arkreader-application-page', (event) => {
+      const page = (event as CustomEvent).detail.page;
+      if (page !== 'library' && !this.root.hidden) {
+        this.switchedAway = true;
+        this.hide();
+      } else if (page === 'library' && this.switchedAway) {
+        this.switchedAway = false;
+        void this.show();
+      }
+    });
     this.root.addEventListener('click', (event) => {
       if (!this.root.hidden && !(event.target as Element).closest('[data-catalog-navigation]'))
         void mobileScreen.request();
@@ -264,25 +279,6 @@ export class NativeCatalogView {
     };
     new IntersectionObserver(visibility).observe(this.root);
     document.addEventListener('visibilitychange', visibility);
-    document.addEventListener('arkreader-gallery-cache-cleared', () => {
-      this.pictures = {};
-      this.summaries = {};
-      this.galleryDirty = true;
-      if (['gallery', 'inspect'].includes(this.state.screen)) {
-        this.controller?.abort();
-        this.paintRevision++;
-        this.painting = false;
-        this.setBusy(false);
-        this.status.hidden = true;
-      }
-      if (
-        !this.root.hidden &&
-        this.root.getClientRects().length &&
-        !this.navigationBusy &&
-        ['gallery', 'inspect'].includes(this.state.screen)
-      )
-        void this.navigate();
-    });
     try {
       this.enabled = localStorage.getItem('arkreader.catalogMode') === 'native';
       const saved = JSON.parse(localStorage.getItem('arkreader.nativeCatalog') ?? '{}');
@@ -296,7 +292,9 @@ export class NativeCatalogView {
           this.root.hidden ||
           !this.root.getClientRects().length ||
           event.key !== 'Escape' ||
-          document.querySelector('dialog[open]')
+          document.querySelector(
+            'dialog[open],#home-music-panel[data-open="true"],.ark-select-options[data-popup-open="true"]',
+          )
         )
           return;
         event.preventDefault();
@@ -322,7 +320,7 @@ export class NativeCatalogView {
   }
   setCatalog(data: CatalogData): void {
     if (this.catalog.version && this.catalog.version !== data.version) {
-      this.hide();
+      this.hide(false, false, true);
       this.data = undefined;
       this.preloaded = false;
       this.painter?.dispose();
@@ -356,6 +354,8 @@ export class NativeCatalogView {
       this.detailBackdrop = undefined;
     }
     this.catalog = data;
+    if (this.data)
+      this.generatedDetails = supplementalDetails(data, this.data.sets, this.data.reviews);
   }
   setProgress(reading: ProgressLedger): void {
     this.reading = reading;
@@ -370,6 +370,12 @@ export class NativeCatalogView {
       this.render();
   }
   async show(group?: string): Promise<void> {
+    if (document.body.dataset.desktopPage && document.body.dataset.desktopPage !== 'library') {
+      this.switchedAway = true;
+      return;
+    }
+    if (this.root.hidden) this.unavailableDetailCovers.clear();
+    resumeWarmView(this);
     const request = ++this.generation;
     this.controller?.abort();
     this.setBusy(true);
@@ -390,6 +396,7 @@ export class NativeCatalogView {
         if (version !== this.catalog.version || request !== this.generation || this.root.hidden)
           return;
         this.data = data;
+        this.generatedDetails = supplementalDetails(this.catalog, data.sets, data.reviews);
       } catch (error) {
         if (request === this.generation && !this.root.hidden) this.failure(error);
         return;
@@ -397,21 +404,29 @@ export class NativeCatalogView {
     }
     if (!this.data.lines.some((line) => line.id === this.state.line))
       this.state.line = this.data.lines[0]?.id ?? '';
+    if (this.state.set && !this.detailSet(this.state.set)) {
+      this.state = { ...this.state, screen: 'collaborations', set: undefined, group: undefined };
+      this.trail = [];
+    }
     if (group) {
-      const set = Object.values(this.data.sets).find((s) => s.group === group),
+      const set = this.detailForGroup(group),
         line = set && this.owner(set.id);
-      if (set && line && this.state.set !== set.id) {
+      if (
+        set &&
+        (line || set.generated) &&
+        (this.state.set !== set.id || (set.generated && this.state.screen !== 'detail'))
+      ) {
         const root: State = {
           ...this.state,
-          screen: 'lines',
-          line: line.id,
-          focus: set.id,
+          screen: line ? 'lines' : 'collaborations',
+          line: line?.id ?? this.state.line,
+          focus: line ? set.id : this.state.focus,
           set: undefined,
           horizontal: 0,
         };
         this.trail = [root];
-        this.state = { ...root, screen: 'detail', set: set.id };
-        this.root.dataset.focusSet = set.id;
+        this.state = { ...root, screen: 'detail', set: set.id, group: set.group };
+        if (line) this.root.dataset.focusSet = set.id;
       }
     }
     if (
@@ -422,9 +437,17 @@ export class NativeCatalogView {
       this.root.dataset.focusSet = this.state.focus;
     await this.navigate();
   }
-  hide(remember = false, forPlayback = false): void {
+  hide(remember = false, forPlayback = false, release = false): void {
+    if (!forPlayback) directoryMusic('native', undefined, false);
+    resumeWarmView(this);
+    const keep =
+      !release && !forPlayback && this.preloaded && !this.painting && !this.navigationBusy;
+    if (!keep) {
+      this.resourceLifetime.abort();
+      this.resourceLifetime = new AbortController();
+    }
     if (!forPlayback) void mobileScreen.leave('catalog');
-    if (!this.navigationBusy) this.state = this.snapshot();
+    if (!this.root.hidden && !this.navigationBusy) this.state = this.snapshot();
     this.resetLines();
     this.generation++;
     this.paintRevision++;
@@ -433,6 +456,8 @@ export class NativeCatalogView {
     cancelAnimationFrame(this.backdropFrame);
     this.backdropTransitioning = false;
     this.backdropStart = undefined;
+    if (this.pendingPoster) releaseCatalogImages(this.pendingPoster);
+    this.pendingPoster = undefined;
     this.background.style.opacity = '';
     this.background.style.transform = '';
     this.backgroundKey = undefined;
@@ -453,6 +478,8 @@ export class NativeCatalogView {
     this.detailEffects?.stop();
     this.detailBackdrop?.release();
     this.motion?.clear();
+    for (const items of this.virtualPages.values()) items.dispose();
+    this.virtualPages.clear();
     for (const page of this.retiringPages) page.remove();
     this.retiringPages.clear();
     if (this.page !== this.displayedPage) this.page.remove();
@@ -460,14 +487,45 @@ export class NativeCatalogView {
     this.background = this.displayedBackground;
     this.canvas = this.displayedCanvas;
     this.toolbar = this.displayedToolbar;
+    if (!keep) {
+      this.preloaded = false;
+      this.unavailableDetailCovers.clear();
+      this.images = {};
+      this.pictures = {};
+      this.videos = {};
+      this.summaries = {};
+      this.painter?.dispose();
+      this.painter = undefined;
+      this.effects?.dispose();
+      this.effects = undefined;
+      this.particles?.dispose();
+      this.particles = undefined;
+      this.galleryParticles?.dispose();
+      this.galleryParticles = undefined;
+      this.detailEffects?.dispose();
+      this.detailEffects = undefined;
+      this.detailBackdrop?.dispose();
+      this.detailBackdrop = undefined;
+    }
+    releaseCatalogImages(this.stage);
+    if (!keep) clearCatalogImages();
+    for (const image of this.stage.querySelectorAll('img')) image.removeAttribute('src');
+    this.displayedCanvas.replaceChildren();
+    this.displayedBackground.replaceChildren();
+    this.displayedToolbar.replaceChildren();
     this.inspectorAnimating = false;
     this.host.classList.remove('native-catalog-open');
     this.host.closest('#library-catalog')?.classList.remove('native-catalog-mode');
     if (remember) {
+      this.switchedAway = false;
       this.enabled = false;
       this.remember();
     }
     this.modeChanged(false);
+    if (keep)
+      retainWarmView(this, () => {
+        if (this.root.hidden) this.hide(false, true, true);
+      });
   }
   private resetLines(): void {
     this.lineFocus?.clear();
@@ -494,6 +552,49 @@ export class NativeCatalogView {
   }
   private owner(set: string): StoryLine | undefined {
     return this.data!.lines.find((l) => l.locations.some((n) => n.kind === 0 && n.set === set));
+  }
+  private detailSet(id: string): StorySet | undefined {
+    return this.data?.sets[id] ?? this.generatedDetails[id];
+  }
+  private detailForGroup(group: string): StorySet | undefined {
+    return (
+      Object.values(this.data?.sets ?? {}).find((s) => s.group === group) ??
+      Object.values(this.generatedDetails).find((s) => s.group === group)
+    );
+  }
+  private openDetail(group: string): void {
+    const set = this.detailForGroup(group);
+    if (set) this.change('detail', set.id);
+    else this.openStories(group);
+  }
+  private async prepareDetailCovers(signal: AbortSignal): Promise<void> {
+    for (const detail of Object.values(this.generatedDetails)) {
+      const url = detail.generated?.coverUrl,
+        key = `reader-cover:${detail.group}`;
+      if (!url || this.images[key] || this.unavailableDetailCovers.has(key)) continue;
+      signal.throwIfAborted();
+      const image = nativeImage(url);
+      let abort!: () => void;
+      const cancelled = new Promise<never>((_, reject) => {
+        abort = () => reject(signal.reason ?? new DOMException('目录已退出', 'AbortError'));
+        signal.addEventListener('abort', abort, { once: true });
+      });
+      try {
+        await Promise.race([image.decode(), cancelled]);
+        signal.throwIfAborted();
+        this.images[key] = this.pictureArt({
+          url,
+          width: image.naturalWidth,
+          height: image.naturalHeight,
+        });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        this.unavailableDetailCovers.add(key);
+      } finally {
+        signal.removeEventListener('abort', abort);
+        releaseCatalogImages(image);
+      }
+    }
   }
   private fit(): void {
     if (this.root.hidden) return;
@@ -559,6 +660,8 @@ export class NativeCatalogView {
             controller.signal,
             (progress) =>
               this.preparation(progress.message, (progress.overallProgress ?? 0) * 0.94, progress),
+            false,
+            this.resourceLifetime.signal,
           );
           if (
             generation !== this.generation ||
@@ -577,6 +680,7 @@ export class NativeCatalogView {
           if (generation !== this.generation || version !== this.catalog.version) return;
           this.preloaded = true;
         }
+        await this.prepareDetailCovers(controller.signal);
         const gallery = ['gallery', 'inspect'].includes(this.state.screen)
           ? this.state.set
           : undefined;
@@ -615,6 +719,8 @@ export class NativeCatalogView {
       report
         ? (progress) => this.preparation(progress.message, progress.overallProgress ?? 0, progress)
         : undefined,
+      false,
+      this.resourceLifetime.signal,
     );
     signal.throwIfAborted();
     Object.assign(this.pictures, result.pictures);
@@ -637,6 +743,7 @@ export class NativeCatalogView {
         Object.values(layout.prefabs).flatMap((p) =>
           Object.values(p.nodes).flatMap((n) => (n.flow ? [n.flow] : [])),
         ),
+        signal,
       );
       particles = new NativeCatalogParticles(
         () =>
@@ -1023,7 +1130,13 @@ export class NativeCatalogView {
           () => this.change('overall'),
         ),
       );
-      const collab = element('button', 'native-catalog-collab-entry', '联动故事');
+      const covered = new Set(this.data!.collaborations.flatMap((c) => c.groups));
+      const hasOther = Object.values(this.generatedDetails).some((s) => !covered.has(s.group));
+      const collab = element(
+        'button',
+        'native-catalog-collab-entry',
+        hasOther ? '联动与其他章节' : '联动故事',
+      );
       collab.type = 'button';
       collab.onclick = () => this.change('collaborations');
       this.toolbar.append(collab);
@@ -1123,6 +1236,14 @@ export class NativeCatalogView {
         this.displayedCanvas = canvas;
         this.displayedToolbar = toolbar;
         this.lastRendered = state;
+        directoryMusic(
+          'native',
+          ['detail', 'stories', 'gallery', 'inspect'].includes(state.screen)
+            ? state.screen === 'stories'
+              ? state.group
+              : this.detailSet(state.set!)?.group
+            : undefined,
+        );
         this.displayedDepth = depth;
         this.opening = false;
         this.painting = false;
@@ -1187,6 +1308,8 @@ export class NativeCatalogView {
   }
   private removePage(page: HTMLElement): void {
     if (page === this.displayedPage) return;
+    this.virtualPages.get(page)?.dispose();
+    this.virtualPages.delete(page);
     this.motion?.clear(page);
     this.detailBackdrop?.release(page);
     for (const video of page.querySelectorAll('video')) {
@@ -1194,6 +1317,7 @@ export class NativeCatalogView {
       video.removeAttribute('src');
       video.load();
     }
+    releaseCatalogImages(page);
     page.remove();
     this.retiringPages.delete(page);
   }
@@ -1226,17 +1350,20 @@ export class NativeCatalogView {
       return;
     }
     this.backdropRevision++;
+    if (this.pendingPoster) releaseCatalogImages(this.pendingPoster);
     cancelAnimationFrame(this.backdropFrame);
     this.backgroundKey = identity;
     this.backdropTransitioning = true;
     const revision = this.backdropRevision,
       background = this.background,
       poster = this.art(image, this.backgroundRect(image));
+    this.pendingPoster = poster;
     poster.dataset.nativeBackground = image;
     poster.style.opacity = String(
       this.painter!.prefab(MAP).nodes['view_backgound/varaints_image/image_background'].color!.a,
     );
     const install = () => {
+      if (this.pendingPoster === poster) this.pendingPoster = undefined;
       const previous = background.querySelector('video');
       if (previous) {
         previous.pause();
@@ -1808,6 +1935,7 @@ export class NativeCatalogView {
   private overall(): void {
     const viewport = element('div', 'native-catalog-overall');
     const content = element('div', 'native-catalog-overall-content');
+    const virtualItems: { box: HTMLElement; art: () => HTMLElement }[] = [];
     const layer = element('div', 'native-catalog-layer native-catalog-overall-content-layer');
     const switches = element('div', 'native-catalog-layer');
     this.canvas.append(layer);
@@ -1935,14 +2063,17 @@ export class NativeCatalogView {
       row.style.paddingLeft = `${rowProfile.settings.paddingLeft}px`;
       row.style.paddingRight = `${rowProfile.settings.paddingRight}px`;
       for (const set of sets) {
-        const art = this.setArt(set, 'stage_mix_story_overall_group_item_view');
+        const itemProfile = this.painter!.prefab('stage_mix_story_overall_group_item_view');
         const button = element('button', 'native-catalog-overall-story');
         button.type = 'button';
         button.setAttribute('aria-label', set.name);
         button.onclick = () => this.change('detail', set.id);
-        button.append(art);
-        button.style.width = art.style.width;
+        button.style.width = `${Number(itemProfile.settings[['mainlineWidth', 'ssWidth', 'collectWidth'][set.kind]])}px`;
         button.style.height = `${rowProfile.settings.height}px`;
+        virtualItems.push({
+          box: button,
+          art: () => this.setArt(set, 'stage_mix_story_overall_group_item_view'),
+        });
         if (this.state.progress) {
           const ids =
             this.catalog.groups?.find((g) => g.id === set.group)?.stories.map((s) => s.id) ?? [];
@@ -1984,6 +2115,7 @@ export class NativeCatalogView {
       this.motion?.add(gradient, intro, 'layer_bkg/image_bkg/group_bkg/gradient_bottom_2');
     }
     viewport.scrollTop = this.state.vertical;
+    this.virtualPages.set(this.page, new CatalogVirtualItems(viewport, virtualItems));
     viewport.onscroll = () => {
       if (!this.current(viewport)) return;
       this.state.vertical = viewport.scrollTop;
@@ -2124,7 +2256,7 @@ export class NativeCatalogView {
     });
   }
   private detail(): void {
-    const set = this.data!.sets[this.state.set!],
+    const set = this.detailSet(this.state.set!)!,
       prefab = this.painter!.prefab(DETAIL),
       size: [number, number] = [this.width, this.height];
     const content = element('div', 'native-catalog-layer'),
@@ -2137,6 +2269,7 @@ export class NativeCatalogView {
       left,
     );
     this.canvas.append(content, footer);
+    this.page.dataset.detailOrigin = set.generated ? 'supplemental' : 'official';
     for (const [kind, name] of ['mainline', 'ss', 'collect'].entries())
       prefab.nodes[`content/layer_content/panel_right/variant_${name}`].active = kind === set.kind;
     for (const path of [
@@ -2144,7 +2277,8 @@ export class NativeCatalogView {
       'content/layer_content/panel_right/variant_ss/variant_retro/variant_unlocked',
     ])
       prefab.nodes[path].active = true;
-    if (set.background) {
+    if (set.generated) this.supplementBackground(set);
+    else if (set.background) {
       const clip =
           !this.entering && this.chapterSwitch
             ? prefab.nodes[''].animations!.switchAnimation.name
@@ -2162,19 +2296,23 @@ export class NativeCatalogView {
       this.afterPaint.push(() => this.detailBackdrop?.play(frame));
     }
     right.append(
-      this.art(
-        set.title,
+      this.detailTitle(
+        set,
         nativeRect(prefab, 'content/layer_content/panel_right/image_title', size),
+        true,
       ),
     );
     const type = ['mainline', 'ss', 'collect'][set.kind],
       prefix = `content/layer_content/panel_right/variant_${type}`;
     const description = element('div', 'native-catalog-description');
     positionNative(description, nativeRect(prefab, `${prefix}/scroll_desc`, size));
+    const prose = set.generated
+      ? supplementalDescription(set, this.catalog, this.summaries)
+      : set.description;
     const text = this.painter!.text(
       DETAIL,
       `${prefix}/scroll_desc/viewport/content/text_desc`,
-      set.description,
+      prose,
       size,
     );
     Object.assign(text.style, {
@@ -2186,7 +2324,7 @@ export class NativeCatalogView {
       whiteSpace: 'pre-line',
     });
     text.className = '';
-    text.textContent = set.description;
+    text.textContent = prose;
     description.append(text);
     catalogScroll(
       description,
@@ -2222,9 +2360,20 @@ export class NativeCatalogView {
       );
     }
     const owner = this.owner(set.id),
-      entries = owner?.locations
-        .filter((n) => n.kind === 0 && n.set)
-        .map((n) => this.data!.sets[n.set!]) ?? [set],
+      collection =
+        set.generated && this.data!.collaborations.find((c) => c.groups.includes(set.group)),
+      generatedPeers = collection
+        ? collection.groups
+            .map((group) => this.detailForGroup(group))
+            .filter((s): s is StorySet => !!s)
+        : Object.values(this.generatedDetails).filter(
+            (s) => s.generated?.category === set.generated?.category,
+          ),
+      entries = set.generated
+        ? generatedPeers
+        : (owner?.locations
+            .filter((n) => n.kind === 0 && n.set)
+            .map((n) => this.data!.sets[n.set!]) ?? [set]),
       selected = entries.findIndex((s) => s.id === set.id);
     footer.append(
       this.painter!.graphics(DETAIL, 'content/layout_group/group_link/root_line', size),
@@ -2236,18 +2385,21 @@ export class NativeCatalogView {
       clip = 'stage_mix_story_retro_line_item_position',
       length = this.painter!.layout.animations[clip].length;
     const distance = Number(item.settings.positionDistance),
-      ownerId = owner?.id ?? set.id;
+      ownerId = set.generated
+        ? `reader:${collection ? collection.name : set.generated.category}`
+        : (owner?.id ?? set.id);
     const from = this.footerPosition?.owner === ownerId ? this.footerPosition.value : selected;
     const items = entries.map((entry, i) => {
       const hotspot = nativeRect(item, 'button/hotspot'),
         title = nativeRect(item, 'button/image_title');
       const button = this.button(entry.name, [0, 0, hotspot[2], hotspot[3]], () => {
         this.state.set = entry.id;
+        this.state.group = entry.group;
         void this.navigate();
       });
       button.classList.add('native-catalog-neighbor');
       button.setAttribute('aria-current', String(i === selected));
-      const image = this.art(entry.title, [
+      const image = this.detailTitle(entry, [
         title[0] - hotspot[0],
         title[1] - hotspot[1],
         title[2],
@@ -2330,6 +2482,51 @@ export class NativeCatalogView {
       if (entering || switching) effects.enter(entering ? 0 : 1);
       effects.start(this.width, this.height);
     });
+  }
+  private detailTitle(set: StorySet, box: NativeRect, large = false): HTMLElement {
+    if (!set.generated) return this.art(set.title, box);
+    const title = element('div', 'native-catalog-generated-title');
+    title.style.fontFamily = this.painter!.fontFamily(
+      DETAIL,
+      'content/layer_content/panel_right/variant_ss/scroll_desc/viewport/content/text_desc',
+    );
+    positionNative(title, box);
+    const name = element('span', '', set.name);
+    name.style.fontSize = `${large ? Math.min(48, Math.max(28, box[2] / Math.max(7, [...set.name].length))) : Math.min(24, box[2] / Math.max(7, [...set.name].length))}px`;
+    title.append(name);
+    if (large) {
+      const label = element('small', 'native-catalog-generated-label', '补建详情');
+      label.title = '由官方回顾资料与原版界面模板补建';
+      title.append(label);
+    }
+    return title;
+  }
+  private supplementBackground(set: StorySet): void {
+    const hero = element('div', 'native-catalog-generated-hero');
+    positionNative(hero, [0, 0, this.width * 0.72, this.height]);
+    const art = set.generated?.coverUrl && this.images[`reader-cover:${set.group}`];
+    if (art) {
+      const ambient = nativeImage(art.image.url),
+        image = nativeImage(art.image.url);
+      ambient.className = 'native-catalog-generated-ambient';
+      image.className = 'native-catalog-generated-cover';
+      hero.append(ambient, image);
+    } else {
+      const placeholder = element('div', 'native-catalog-generated-placeholder');
+      placeholder.append(
+        element('span', '', 'RHODES ISLAND'),
+        element('strong', '', 'STORY ARCHIVE'),
+        element('small', '', '本章封面暂不可用'),
+      );
+      hero.append(placeholder);
+    }
+    this.background.append(hero);
+    if (!this.entering && this.chapterSwitch)
+      this.motion?.add(
+        hero,
+        this.painter!.prefab(DETAIL).nodes[''].animations!.switchAnimation.name,
+        'layer_bkg',
+      );
   }
   private pictureArt(file: ImageFile): NativeArt {
     return {
@@ -2609,7 +2806,7 @@ export class NativeCatalogView {
           c.reflection.childElementCount !== c.node.childElementCount ||
           c.node.dataset.reflection !== String(c.node.querySelectorAll('img').length)
         ) {
-          c.reflection.replaceChildren(...[...c.node.children].map((n) => n.cloneNode(true)));
+          c.reflection.replaceChildren(...[...c.node.children].map(cloneCatalogArt));
           c.reflection.querySelectorAll('button').forEach((b) => {
             b.tabIndex = -1;
             b.removeAttribute('aria-label');
@@ -2931,7 +3128,7 @@ export class NativeCatalogView {
     if (!stories.length) throw Error('本章节没有可播放的剧情');
     const page = review.kind === 2 ? 'mini_review_detail_state' : 'activity_review_detail_state';
     const size: [number, number] = [this.width, this.height];
-    const fallback = this.state.set && this.data!.sets[this.state.set]?.background;
+    const fallback = this.state.set && this.detailSet(this.state.set)?.background;
     const image =
       this.images[review.image ?? ''] ??
       (review.kind === 3 && fallback ? this.images[fallback] : undefined);
@@ -3000,7 +3197,15 @@ export class NativeCatalogView {
       () => this.scale,
       () => !this.navigationBusy,
     );
-    for (const collection of this.data!.collaborations) {
+    const listed = new Set(this.data!.collaborations.flatMap((c) => c.groups));
+    const extra = Object.values(this.generatedDetails)
+      .filter((s) => !listed.has(s.group))
+      .map((s) => s.group);
+    const collections = [
+      ...this.data!.collaborations,
+      ...(extra.length ? [{ name: '其他章节', groups: extra }] : []),
+    ];
+    for (const collection of collections) {
       const groups = collection.groups
         .map((id) => this.catalog.groups?.find((group) => group.id === id))
         .filter((group) => group !== undefined);
@@ -3008,9 +3213,9 @@ export class NativeCatalogView {
       const section = element('section', '');
       section.append(element('h2', '', collection.name));
       for (const group of groups) {
-        const button = element('button', '', group.name);
+        const button = element('button', 'ark-action', group.name);
         button.type = 'button';
-        button.onclick = () => this.openStories(group.id);
+        button.onclick = () => this.openDetail(group.id);
         section.append(button);
       }
       content.append(section);

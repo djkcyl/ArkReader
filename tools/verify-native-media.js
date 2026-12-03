@@ -55,9 +55,15 @@ void (async () => {
       const analyser = audio.context.createAnalyser();
       const silent = audio.context.createGain();
       silent.gain.value = 0;
-      player.host.video.video.node.connect(analyser);
+      const movieAudio =
+        player.host.video.video.outputNode ?? player.host.video.video.node ?? audio.master;
+      if (movieAudio === audio.master) {
+        check(audio.bgm.length === 0 && audio.sounds.size === 0, 'Unexpected non-video audio');
+        audio.master.disconnect(audio.context.destination);
+        audio.master.gain.value = 1;
+      } else audio.master.gain.value = 0;
+      movieAudio.connect(analyser);
       analyser.connect(silent).connect(audio.context.destination);
-      audio.master.gain.value = 0;
       let error = '';
       const failed = () => {
         error = video.error?.message || 'Movie decode failed';
@@ -157,15 +163,17 @@ void (async () => {
         throw error;
       } finally {
         video.removeEventListener('error', failed);
-        player.host.video.video.node?.disconnect(analyser);
+        movieAudio.disconnect(analyser);
         analyser.disconnect();
         silent.disconnect();
         click('#leave-story');
         await until(() => !window.arkreader?.player, 'Player did not close');
       }
     }
+    const resources = await (await fetch('/api/resource-memory')).json();
+    check(resources.runtimeMediaFiles === 0, 'Native playback materialized media files');
     await invoke('app_frontend_log', {
-      message: 'ARKREADER_MEDIA_VERIFIED ' + JSON.stringify(results),
+      message: 'ARKREADER_MEDIA_VERIFIED ' + JSON.stringify({ movies: results, resources }),
     });
   } catch (error) {
     await invoke('app_frontend_log', {

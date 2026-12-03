@@ -1,3 +1,4 @@
+import type { RasterImage } from './asset-load';
 import { playerMediaUrl } from './resource-urls';
 import { loadImage } from './asset-load';
 /** The photo prefab anchors a 9-sliced frame 32 reference units beyond each
@@ -6,8 +7,8 @@ export class PhotoSlotRenderer {
   private readonly border = 32;
   private sizedFrame: HTMLCanvasElement | null = null;
   private constructor(
-    private frame: HTMLImageElement,
-    private dim: HTMLImageElement,
+    private frame: RasterImage,
+    private dim: RasterImage,
   ) {}
 
   static async load(signal?: AbortSignal): Promise<PhotoSlotRenderer> {
@@ -52,7 +53,7 @@ export class PhotoSlotRenderer {
   draw(
     ctx: CanvasRenderingContext2D,
     item: { x: number; y: number; black: number; alpha: number },
-    image: HTMLImageElement,
+    image: RasterImage,
     width: number,
     height: number,
   ) {

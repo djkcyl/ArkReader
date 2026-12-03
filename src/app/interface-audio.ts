@@ -1,5 +1,11 @@
 import { playerMediaUrl } from '../player/resource-urls';
 import { audioLevels } from './audio-levels';
+import { sharedUiJson, sharedUiTask } from './ui-resources';
+
+let shared: InterfaceAudio | undefined;
+export function applicationInterfaceAudio() {
+  return (shared ??= new InterfaceAudio());
+}
 
 interface Cue {
   key: string;
@@ -18,7 +24,6 @@ export class InterfaceAudio {
   master?: GainNode;
   private profile?: AudioProfile;
   private buffers = new Map<string, AudioBuffer>();
-  private pending?: Promise<void>;
   private sources = new Set<AudioBufferSourceNode>();
   private volume = 1;
   constructor() {
@@ -35,32 +40,39 @@ export class InterfaceAudio {
       this.stop();
       void this.context?.close();
     });
+    document.addEventListener('arkreader-resource-source-changed', () => {
+      this.stop();
+      this.profile = undefined;
+      this.buffers.clear();
+    });
   }
-  async load(): Promise<void> {
+  async load(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (this.profile) return;
-    if (this.pending) return this.pending;
-    this.pending = (async () => {
-      const response = await fetch(playerMediaUrl('native-ui-audio.json'));
-      if (!response.ok) throw Error('原版交互音效尚未准备好');
-      const profile = (await response.json()) as AudioProfile;
-      this.context ??= new AudioContext();
-      this.master ??= this.context.createGain();
-      this.master.gain.value = this.volume;
-      this.master.connect(this.context.destination);
-      await Promise.all(
-        Object.entries(profile.cues).map(async ([name, cue]) => {
-          const response = await fetch(playerMediaUrl(cue.url.split('/').at(-1)!));
-          if (!response.ok) throw Error('交互音效加载失败：' + cue.key);
-          this.buffers.set(name, await this.context!.decodeAudioData(await response.arrayBuffer()));
-        }),
-      );
-      this.profile = profile;
-    })();
-    try {
-      await this.pending;
-    } finally {
-      this.pending = undefined;
-    }
+    return sharedUiTask(
+      'interface-audio',
+      async (signal) => {
+        const profile = await sharedUiJson<AudioProfile>('native-ui-audio.json', signal);
+        this.context ??= new AudioContext();
+        this.master ??= this.context.createGain();
+        this.master.gain.value = this.volume;
+        this.master.connect(this.context.destination);
+        const buffers = new Map<string, AudioBuffer>();
+        await Promise.all(
+          Object.entries(profile.cues).map(async ([name, cue]) => {
+            const response = await fetch(playerMediaUrl(cue.url.split('/').at(-1)!), { signal });
+            if (!response.ok) throw Error('交互音效加载失败：' + cue.key);
+            const buffer = await this.context!.decodeAudioData(await response.arrayBuffer());
+            signal.throwIfAborted();
+            buffers.set(name, buffer);
+          }),
+        );
+        signal.throwIfAborted();
+        this.buffers = buffers;
+        this.profile = profile;
+      },
+      signal,
+    );
   }
   unlock() {
     if (this.context?.state === 'suspended') void this.context.resume().catch(() => {});

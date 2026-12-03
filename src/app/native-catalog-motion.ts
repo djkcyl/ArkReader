@@ -9,6 +9,7 @@ interface MotionOptions {
 export class NativeCatalogMotion {
   private queued: { node: HTMLElement; clip: string; path: string; options?: MotionOptions }[] = [];
   private frames = new Map<HTMLElement, () => void>();
+  private bases = new WeakMap<HTMLElement, { transform: string; origin: string; inert: boolean }>();
   constructor(private layout: NativeCatalogLayout) {}
   add(node: HTMLElement, clip: string, path: string, options?: MotionOptions): void {
     this.queued.push({ node, clip, path, options });
@@ -44,11 +45,12 @@ export class NativeCatalogMotion {
       to = options.reverse ? 0 : animation.length,
       reference = options.reference ?? to,
       reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const style = {
+    const style = this.bases.get(node) ?? {
       transform: node.style.transform,
       origin: node.style.transformOrigin,
       inert: node.inert,
     };
+    this.bases.set(node, style);
     return new Promise((resolve) => {
       let frame = 0,
         settled = false;
@@ -62,6 +64,7 @@ export class NativeCatalogMotion {
           node.style.transform = style.transform;
           node.style.transformOrigin = style.origin;
           if (!input.length) node.inert = style.inert;
+          this.bases.delete(node);
         }
         resolve(completed);
       };
@@ -81,8 +84,7 @@ export class NativeCatalogMotion {
         if (tracks.has('m_Alpha')) node.style.opacity = String(value('m_Alpha', time, 1));
         else if (tracks.has('m_Color.a')) node.style.opacity = String(value('m_Color.a', time, 1));
         if (tracks.has('m_IsActive')) node.hidden = value('m_IsActive', time, 1) < 0.5;
-        if (input.length)
-          node.inert = style.inert || input.some((t) => sampleKeys(t.keys, time) < 0.5);
+        if (input.length) node.inert = input.some((t) => sampleKeys(t.keys, time) < 0.5);
         const dx =
             value('m_AnchoredPosition.x', time, 0) - value('m_AnchoredPosition.x', reference, 0),
           dy = value('m_AnchoredPosition.y', time, 0) - value('m_AnchoredPosition.y', reference, 0),

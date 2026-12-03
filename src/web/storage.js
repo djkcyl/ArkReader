@@ -189,6 +189,11 @@ export async function mountStorage(FS) {
     const source = FS.lookupPath(from).node;
     if (!FS.isFile(source.mode)) throw Error('Cached resource is not a file');
     const bytes = source.webBlob ?? new Blob([source.contents.subarray(0, source.usedBytes)]);
+    // Completed generated media is immutable too. Retire its MEMFS byte array
+    // and let both runtime and persistent cache reference the same Blob. Do
+    // not replace stream operations while a reader/writer still owns the node.
+    if (!source.webBlob && !FS.streams.some((stream) => stream?.node === source))
+      useBlob(source, bytes);
     FS.writeFile(to, new Uint8Array());
     useBlob(FS.lookupPath(to).node, bytes);
     const modified = FS.stat(from).mtime.getTime();

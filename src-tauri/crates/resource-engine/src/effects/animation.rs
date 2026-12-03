@@ -246,6 +246,7 @@ pub fn extract(
     let mut rotations = BTreeMap::new();
     let mut active = BTreeMap::new();
     let mut speed_defaults = BTreeMap::new();
+    let mut volume_defaults = BTreeMap::new();
     let mut particle_defaults = json!({});
     let mut trail_defaults = json!({});
     let mut material_defaults = json!({});
@@ -283,6 +284,29 @@ pub fn extract(
             let path32 = u32::try_from(path)?;
             let pptr = truth(&b["isPPtrCurve"]);
             let target = transform_paths.get(&path32).copied();
+            if kind == 114 && custom == 0 && !pptr && attribute == hash("weight") as i64 {
+                if let Some(go) = target {
+                    let volumes = scene
+                        .by_kind(114)
+                        .filter(|(id, row)| {
+                            row.get("sharedProfile").is_some() && scene.owner(*id).ok() == Some(go)
+                        })
+                        .collect::<Vec<_>>();
+                    ensure!(
+                        volumes.len() == 1,
+                        "Animated post-processing volume is ambiguous"
+                    );
+                    volume_defaults.insert(go.path.to_string(), volumes[0].1["weight"].clone());
+                }
+                decoded.push(binding(
+                    target.map(|go| go.path.to_string()),
+                    path,
+                    "volumeWeight",
+                    "weight",
+                    0,
+                ));
+                continue;
+            }
             if matches!(kind, 23 | 96 | 199) && custom == 21 && pptr {
                 let renderer = renderers.get(&path32).filter(|(_, _, row, k)| {
                     i64::from(*k) == kind
@@ -502,7 +526,7 @@ pub fn extract(
             }
             ensure!(
                 matches!(kind, 23 | 96 | 199) && custom == 22 && !pptr,
-                "Unknown animated renderer property"
+                "Unknown animated property: class={kind}, custom={custom}, attribute={attribute}, path={path}"
             );
             let Some((_, go, _, _)) = renderers.get(&path32) else {
                 decoded.push(binding(
@@ -686,6 +710,9 @@ pub fn extract(
     });
     if !speed_defaults.is_empty() {
         result["particleSpeedDefaults"] = json!(speed_defaults);
+    }
+    if !volume_defaults.is_empty() {
+        result["volumeWeightDefaults"] = json!(volume_defaults);
     }
     if !particle_defaults.as_object().unwrap().is_empty() {
         result["particleDefaults"] = particle_defaults;

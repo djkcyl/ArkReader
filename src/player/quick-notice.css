@@ -32,7 +32,8 @@
   box-sizing: border-box;
   border-style: solid;
   border-width: 0 1.25cqw;
-  border-image: url('/media/native-notice-bg.png') 0 16 fill stretch;
+  border-image: var(--ui-media-native-notice-bg, url('/media/native-notice-bg.png')) 0 16 fill
+    stretch;
   opacity: 0.501960813999176;
   z-index: -1;
 }
@@ -64,7 +65,8 @@
   box-sizing: border-box;
   border-style: solid;
   border-width: 0 1.640625cqw;
-  border-image: url('/media/native-notice-button.png') 0 21 fill stretch;
+  border-image: var(--ui-media-native-notice-button, url('/media/native-notice-button.png')) 0 21
+    fill stretch;
   z-index: -1;
 }
 .quick-notice-known:disabled {

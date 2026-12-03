@@ -139,7 +139,7 @@ pub fn parse(rogue: &[u8], sandbox: &[u8], activity: &[u8], stage: &[u8]) -> Res
     let root = f.root()?;
     for (key, t) in f.pairs(root, 4)? {
         let april = collection_number(&key).is_some();
-        if !april && key != "act1lock" {
+        if !april && key != "act1lock" && key != "act1sandbox" {
             continue;
         }
         let year = DateTime::from_timestamp(f.long(t, 12)?, 0)
@@ -166,11 +166,18 @@ pub fn parse(rogue: &[u8], sandbox: &[u8], activity: &[u8], stage: &[u8]) -> Res
                     "{year} / {}",
                     if april {
                         "愚人节活动"
+                    } else if key == "act1sandbox" {
+                        "生息演算 · 剧情回顾"
                     } else {
                         "联锁竞赛"
                     }
                 ),
-                theme: "special".into(),
+                theme: if key == "act1sandbox" {
+                    "sandbox"
+                } else {
+                    "special"
+                }
+                .into(),
                 order: -year,
                 art_key: if key == "act1lock" {
                     "arts/loadingillusts/loading_interlock"

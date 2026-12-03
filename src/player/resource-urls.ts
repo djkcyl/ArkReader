@@ -3,5 +3,8 @@ export function profileUrl(name: 'profile' | 'blocker-profile' | 'filter-profile
 }
 
 export function playerMediaUrl(file: string): string {
-  return '/media/' + file;
+  return sharedMediaUrls.get(file) ?? '/media/' + file;
 }
+
+// Only explicitly warmed common UI has document-lifetime Blob URLs.
+export const sharedMediaUrls = new Map<string, string>();

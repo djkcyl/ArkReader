@@ -1,4 +1,8 @@
 pub const FOREGROUND_PARTICLE_EFFECTS: &[&str] = &[
+    "avg_080_kirashow",
+    "avg_080_glassbroken",
+    "avg_080_resurrection",
+    "avg_080_dream",
     "avg_035_sandfall_01",
     "avg_036_daoguang_01",
     "avg_043_burst_01",
@@ -107,6 +111,8 @@ pub const FOREGROUND_PARTICLE_EFFECTS: &[&str] = &[
 ];
 
 pub const NATIVE_PARTICLE_EFFECTS: &[&str] = &[
+    "avg_036_roar_01",
+    "avg_common_cozy_01",
     "avg_034_magic_fire_01",
     "avg_034_magic_fire_02",
     "avg_042_fire_01",
@@ -272,6 +278,13 @@ pub const NATIVE_PARTICLE_EFFECTS: &[&str] = &[
 ];
 
 pub const SHADER_FAMILIES: &[(&str, &str)] = &[
+    ("Torappu/Particles/Rim/Rim Texture (Add)", "rim-additive"),
+    (
+        "Torappu/Particles-L2D/Dissolve/Dissolve(CustomData)",
+        "dissolve-custom",
+    ),
+    ("Torappu/Particles/Mask/Mask (AlphaBlend)", "mask"),
+    ("Torappu/Particles/Mask/Mask (Add)", "mask"),
     ("Torappu/UI/Ram/Disturb(CustomData)", "ui-ram"),
     ("Torappu/Particles/AlphaBlend", "alpha"),
     ("Torappu/Particles/Ram/Disturb(CustomData)", "ram"),

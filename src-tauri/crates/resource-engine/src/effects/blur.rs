@@ -106,3 +106,30 @@ pub fn build(scene: &Scene<'_>, source: &Source, bundle: &str) -> Result<Value> 
         "evidence":{"bundle":bundle,"md5":source.manifest.entries[bundle].md5,"clip":clip["m_Name"],"binding":bindings[0]}
     }))
 }
+
+pub fn volumes(scene: &Scene<'_>) -> Result<Value> {
+    let mut volumes = Vec::new();
+    for (id, row) in scene
+        .by_kind(114)
+        .filter(|(_, row)| row.get("sharedProfile").is_some())
+    {
+        ensure!(
+            truth(&row["isGlobal"]) && truth(&row["m_Enabled"]),
+            "Unsupported local post-processing volume"
+        );
+        let profile = scene.require(id, &row["sharedProfile"])?;
+        let settings = array(&scene.rows[&profile]["settings"])?;
+        ensure!(
+            settings.len() == 1,
+            "Unsupported composite post-processing settings"
+        );
+        let setting = scene.require(profile, &settings[0])?;
+        let setting = &scene.rows[&setting];
+        ensure!(
+            setting["m_Name"] == "HGMobileBlur" && truth(&setting["active"]),
+            "Unsupported composite post-processing effect"
+        );
+        volumes.push(json!({"target":scene.owner(id)?.path.to_string(),"initialWeight":row["weight"],"priority":row["priority"],"settings":super::scene::select(setting,&["enabled","blurDegree","resMode","blurSpread","quality"])?}));
+    }
+    Ok(json!(volumes))
+}

@@ -1,6 +1,7 @@
+import type { RasterImage } from './asset-load';
 export interface AlphaLayer {
-  main: HTMLImageElement;
-  face?: HTMLImageElement;
+  main: RasterImage;
+  face?: RasterImage;
   red: boolean;
   faceRect?: { x: number; y: number; width: number; height: number };
 }
@@ -25,7 +26,7 @@ export class FocusMask {
   readonly canvas = document.createElement('canvas');
   private gl: WebGLRenderingContext;
   private program: WebGLProgram;
-  private textures = new Map<HTMLImageElement, WebGLTexture>();
+  private textures = new Map<RasterImage, WebGLTexture>();
   constructor(
     readonly rimScale = 3,
     readonly rimLerp = 1,
@@ -82,7 +83,7 @@ export class FocusMask {
     g.useProgram(this.program);
     g.uniform2f(g.getUniformLocation(this.program, 'viewport'), w, h);
   }
-  private bind(image: HTMLImageElement, unit: number, name: string) {
+  private bind(image: RasterImage, unit: number, name: string) {
     const g = this.gl;
     g.activeTexture(g.TEXTURE0 + unit);
     let t = this.textures.get(image);

@@ -8,18 +8,26 @@ const root = process.cwd();
 let native =
   process.argv[2] ??
   (process.platform === 'darwin'
-    ? 'src-tauri/target/release/bundle/macos/ArkReader.app/Contents/MacOS/arkreader-desktop'
-    : `src-tauri/target/release/arkreader-desktop${process.platform === 'win32' ? '.exe' : ''}`);
+    ? 'src-tauri/target/verification/release/bundle/macos/ArkReader.app/Contents/MacOS/arkreader-desktop'
+    : `src-tauri/target/verification/release/arkreader-desktop${process.platform === 'win32' ? '.exe' : ''}`);
 native = path.resolve(native);
+const verificationRoot = path.resolve('src-tauri/target/verification');
+assert(
+  native.startsWith(verificationRoot + path.sep),
+  'Run desktop:build -- --verification first; release packages do not have test hooks.',
+);
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'arkreader-native-check-'));
 const log = await fs.open(path.join(directory, 'startup.log'), 'w');
 try {
   const env = {
     ...process.env,
-    ARKREADER_DATA: path.join(directory, 'library'),
+    ARKREADER_DATA: process.env.ARKREADER_VERIFY_LIBRARY
+      ? path.resolve(process.env.ARKREADER_VERIFY_LIBRARY)
+      : path.join(directory, 'library'),
     ARKREADER_VERIFY_HIDDEN: process.env.CI === 'true' ? '0' : '1',
     ARKREADER_VERIFY_EXIT_READY: '1',
-    ARKREADER_VERIFY_SCRIPT: path.join(root, 'tools/verify-native-media.js'),
+    ARKREADER_VERIFY_SCRIPT:
+      process.env.ARKREADER_VERIFY_SCRIPT ?? path.join(root, 'tools/verify-native-media.js'),
     WEBVIEW2_USER_DATA_FOLDER: path.join(directory, 'webview'),
     APPIMAGE_EXTRACT_AND_RUN: '1',
   };
@@ -46,9 +54,16 @@ try {
     !/webview_process_failed|webview_recovery_requested|webview_recreated|ui_recovery/.test(output),
     output,
   );
-  assert(output.includes('ARKREADER_MEDIA_VERIFIED'), output);
-  assert(!output.includes('ARKREADER_MEDIA_FAILED'), output);
-  console.log('Native startup, movie picture/audio and seeking passed.');
+  assert(
+    output.includes(process.env.ARKREADER_VERIFY_MARKER ?? 'ARKREADER_MEDIA_VERIFIED'),
+    output,
+  );
+  assert(!/ARKREADER_(MEDIA|STREAM|PLAYER)_FAILED/.test(output), output);
+  console.log(
+    process.env.ARKREADER_VERIFY_MARKER
+      ? 'Native resource lifecycle checks passed.'
+      : 'Native startup, movie picture/audio and seeking passed.',
+  );
 } finally {
   await log.close().catch(() => {});
   const resolved = await fs.realpath(directory);

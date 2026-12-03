@@ -12,7 +12,6 @@ import '../style.css';
 import '../app/desktop-shell.css';
 import '../app/qol.css';
 import '../app/library-layout.css';
-import '../app/native-application.css';
 import '../app/mobile.css';
 import './entry-shell.css';
 import { browserHelp, type WebEnvironmentError } from './browser-support';
@@ -24,7 +23,7 @@ export class EntryShell {
   private downloads = startupDownloads();
   private status = document.createElement('p');
   private retry = document.createElement('button');
-  private events = new AbortController();
+  private showLibrary = () => this.show('library');
   private help?: HTMLElement;
   private requestResources!: () => void;
   readonly resourcesRequested = new Promise<void>((resolve) => {
@@ -45,19 +44,21 @@ export class EntryShell {
     this.retry.type = 'button';
     this.retry.textContent = '重试';
     this.retry.hidden = true;
-    this.retry.onclick = () => location.reload();
+    this.retry.onclick = () => {
+      const url = new URL(location.href);
+      url.searchParams.delete('page');
+      location.replace(url.href);
+    };
     header.append(this.status, this.retry);
     this.root.append(this.downloads.root);
     document.body.prepend(this.rail, this.root);
     for (const button of this.rail.querySelectorAll<HTMLButtonElement>('button[data-page]'))
       button.onclick = () => this.show(button.dataset.page as ApplicationPage);
-    document.addEventListener('arkreader-show-library', () => this.show('library'), {
-      signal: this.events.signal,
-    });
+    document.addEventListener('arkreader-show-library', this.showLibrary);
     document.addEventListener(
       'arkreader-startup-finished',
       () => {
-        this.events.abort();
+        document.removeEventListener('arkreader-show-library', this.showLibrary);
         this.rail.remove();
         this.root.hidden = false;
         document.body.classList.remove('web-entry-shell');
@@ -72,7 +73,7 @@ export class EntryShell {
     document.body.dataset.desktopPage = page;
     markApplicationPage(this.rail, page);
     const downloading = page === 'downloads';
-    for (const name of ['desktop-app', 'app-native-ui', 'web-entry-shell'])
+    for (const name of ['desktop-app', 'web-entry-shell'])
       document.body.classList.toggle(name, downloading);
     this.root.hidden = !downloading;
     this.rail.hidden = !downloading;
@@ -86,10 +87,6 @@ export class EntryShell {
   }
   update(message: string): void {
     this.status.textContent = message;
-  }
-  ready(): void {
-    this.downloads.setReady(true);
-    this.update('');
   }
   fail(message: string, environment?: WebEnvironmentError): void {
     this.update(environment ? environment.title : message);

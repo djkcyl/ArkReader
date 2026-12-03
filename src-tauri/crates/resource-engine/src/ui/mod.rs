@@ -162,11 +162,7 @@ pub async fn prepare_core(
             let id = bind_sprite(&env, file, rows, &schema)?;
             let (mut image, _) = media::sprite(&env, id)?;
             if file == "native-photo-dim.png" {
-                for pixel in image.pixels_mut() {
-                    pixel[0] = 0;
-                    pixel[1] = 0;
-                    pixel[2] = 0;
-                }
+                image = image.black_rgb()?;
             }
             store.named_image(file, &image)?;
         }

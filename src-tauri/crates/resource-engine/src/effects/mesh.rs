@@ -31,9 +31,15 @@ pub fn geometry(
             let source = BUILTINS
                 .get(path.to_string())
                 .context("Unsupported built-in particle mesh")?;
-            ensure!(!emission, "Built-in emission geometry is unsupported");
             let mut value = json!({"positions":source["positions"],"uv":source["uv"],"sourceSha256":source["sourceSha256"],"bounds":source["bounds"]});
-            value["triangles"] = if particle {
+            if emission {
+                ensure!(
+                    source["normals"].is_array(),
+                    "Built-in emission mesh normals missing"
+                );
+                value["normals"] = source["normals"].clone();
+            }
+            value["triangles"] = if particle || emission {
                 source["triangles"][0].clone()
             } else {
                 source["triangles"].clone()
@@ -66,6 +72,13 @@ pub fn geometry(
         "triangles":if particle||emission{json!(faces[0])}else{json!(faces)},
         "bounds":{"center":vec3(&bounds["m_Center"])?,"extent":vec3(&bounds["m_Extent"])?}
     });
+    if let Some(normals) = &mesh.normals {
+        ensure!(
+            normals.len() == mesh.vertices.len(),
+            "Mesh normal count mismatch"
+        );
+        value["normals"] = json!(normals);
+    }
     if emission {
         let normals = mesh
             .normals

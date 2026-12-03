@@ -1,4 +1,4 @@
-use crate::{cache::safe_path, engine::Engine, error::Error};
+use crate::{engine::Engine, error::Error};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, Path, Query, State},
@@ -10,7 +10,6 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 pub struct ApiError(anyhow::Error, StatusCode);
 impl From<anyhow::Error> for ApiError {
@@ -38,17 +37,27 @@ pub fn router(engine: Arc<Engine>) -> Router {
         )
         .route("/api/status", get(status))
         .route("/api/resource-source", post(select_source))
+        .route("/api/resource-versions/{source}", get(source_version))
+        .route("/api/initial-setup", post(initial_setup))
         .route("/api/storage", get(storage))
+        .route("/api/resource-memory", get(resource_memory))
+        .route("/api/resources/release", post(release_resources))
         .route("/api/import", post(initialize))
         .route("/api/storage/cleanup", post(clear))
         .route("/api/catalog", get(catalog))
         .route("/api/native-catalog", get(native_catalog))
         .route("/api/native-catalog/prepare", post(prepare_native_catalog))
         .route("/api/profile", get(profile))
+        .route("/api/ui-resources", get(ui_resources))
         .route("/api/filter-profile", get(filters))
         .route("/api/blocker-profile", get(blocker))
         .route("/api/catalog-art/{id}", get(cover))
         .route("/api/home-music", get(music))
+        .route("/api/chapter-music", get(chapter_music))
+        .route(
+            "/api/chapter-music/{id}/prepare",
+            post(prepare_chapter_music),
+        )
         .route("/api/home-music/{id}/prepare", post(prepare_music))
         .route("/api/home-music/operations/{id}", get(operation))
         .route("/api/home-music/operations/{id}/cancel", post(cancel))
@@ -60,21 +69,102 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/story-cache", get(cache_status).post(cache_stories))
         .route("/media/{*name}", get(media))
         .layer(DefaultBodyLimit::max(1024 * 1024))
+        .layer(axum::middleware::map_response_with_state(
+            engine.clone(),
+            media_urls,
+        ))
         .with_state(engine)
+}
+pub(crate) async fn media_urls(State(engine): Shared, response: Response) -> Response {
+    let Some(base) = engine.movie_base.get() else {
+        return response;
+    };
+    if !response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|s| s.to_str().ok())
+        .is_some_and(|s| s.starts_with("application/json"))
+    {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    match axum::body::to_bytes(body, 64 * 1024 * 1024).await {
+        Ok(bytes) => {
+            let mut data: Value = match serde_json::from_slice(&bytes) {
+                Ok(v) => v,
+                Err(_) => return Response::from_parts(parts, Body::from(bytes)),
+            };
+            fn rewrite(v: &mut Value, base: &str) {
+                match v {
+                    Value::String(s) if s.starts_with("/media/") => {
+                        *s = format!("{base}/media/{}", s.trim_start_matches("/media/"))
+                    }
+                    Value::Object(o) => o.values_mut().for_each(|v| rewrite(v, base)),
+                    Value::Array(a) => a.iter_mut().for_each(|v| rewrite(v, base)),
+                    _ => {}
+                }
+            }
+            rewrite(&mut data, base);
+            let bytes = serde_json::to_vec(&data).unwrap();
+            let mut parts = parts;
+            parts
+                .headers
+                .insert(header::CONTENT_LENGTH, bytes.len().into());
+            Response::from_parts(parts, Body::from(bytes))
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 async fn status(State(engine): Shared) -> Result<Json<Value>> {
     Ok(Json(engine.status().await?))
 }
+async fn resource_memory(State(engine): Shared) -> Json<Value> {
+    Json(engine.store.memory())
+}
+#[derive(Deserialize)]
+struct ReleaseResources {
+    id: String,
+}
+async fn release_resources(
+    State(engine): Shared,
+    Json(body): Json<ReleaseResources>,
+) -> Json<Value> {
+    engine.release_resources(&body.id);
+    Json(engine.store.memory())
+}
 #[derive(Deserialize)]
 struct SelectSource {
     source: crate::source::Origin,
+    #[serde(default, rename = "historicalResources")]
+    historical_resources: Option<bool>,
+}
+async fn source_version(Path(origin): Path<crate::source::Origin>) -> Result<Json<Value>> {
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let timeout = std::time::Duration::from_secs(12);
+    let version = match origin {
+        crate::source::Origin::Official => {
+            crate::source::official_version(timeout, &cancel).await?
+        }
+        crate::source::Origin::Prts => crate::prts::latest_version(timeout, &cancel).await?,
+    };
+    Ok(Json(
+        json!({"source":origin,"resourceVersion":version.resource_version,"clientVersion":version.client_version,
+        "checkedAt":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()}),
+    ))
+}
+async fn initial_setup(
+    State(engine): Shared,
+    Json(body): Json<SelectSource>,
+) -> Result<Json<Value>> {
+    engine.complete_setup(body.source, body.historical_resources)?;
+    Ok(Json(json!({"configured":true})))
 }
 async fn select_source(
     State(engine): Shared,
     Json(body): Json<SelectSource>,
 ) -> Result<Json<Value>> {
-    engine.select_source(body.source)?;
+    engine.configure_source(body.source, body.historical_resources)?;
     Ok(Json(json!({"source": body.source})))
 }
 async fn storage(
@@ -105,12 +195,52 @@ async fn catalog(State(engine): Shared) -> Result<Json<Value>> {
                 .as_str()
                 .is_some_and(|id| current.base.covers.contains_key(id));
             group["hasCover"] = available.into();
+            if let Some(source) = group["id"]
+                .as_str()
+                .and_then(|id| current.base.cover_sources.get(id))
+            {
+                group["coverSource"] = source.clone().into();
+            }
         }
     }
     Ok(Json(value))
 }
 async fn profile(State(engine): Shared) -> Result<Json<Value>> {
     Ok(Json(engine.current().await?.base.profile.clone()))
+}
+async fn ui_resources(State(engine): Shared) -> Result<Json<Value>> {
+    let current = engine.current().await?;
+    let assets = current
+        .base
+        .files
+        .iter()
+        .filter_map(|file| {
+            let name = file.strip_prefix("media/")?;
+            if !name.starts_with("native-") {
+                return None;
+            }
+            let resource = engine.store.resource(name)?;
+            let (kind, bytes) = match resource {
+                crate::media::Resource::Image(plan) => (
+                    "image",
+                    u64::from(plan.width()) * u64::from(plan.height()) * 4,
+                ),
+                crate::media::Resource::Bytes(ref data) if name.ends_with(".json") => {
+                    ("json", data.len() as u64)
+                }
+                crate::media::Resource::Region(ref data)
+                    if name.ends_with(".ttf") || name.ends_with(".otf") =>
+                {
+                    ("font", data.len())
+                }
+                _ => return None,
+            };
+            Some(json!({"name":name,"url":format!("/media/{name}"),"kind":kind,"bytes":bytes}))
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(
+        json!({"identity":current.content_key,"assets":assets}),
+    ))
 }
 async fn native_catalog(State(engine): Shared) -> Result<Json<Value>> {
     let data = engine.native_catalog(&engine.current().await?).await?;
@@ -143,6 +273,24 @@ async fn music(State(engine): Shared) -> Result<Json<Value>> {
 }
 async fn prepare_music(State(engine): Shared, Path(id): Path<String>) -> Result<Json<Value>> {
     Ok(Json(engine.start_music(id).await?.snapshot(false)))
+}
+async fn chapter_music(State(engine): Shared) -> Result<Json<Value>> {
+    let current = engine.current().await?;
+    Ok(Json(
+        json!({"version":current.index.source.version,"tracks":*engine.chapter_music(&current).await?}),
+    ))
+}
+async fn prepare_chapter_music(
+    State(engine): Shared,
+    Path(id): Path<String>,
+    Json(request): Json<crate::chapter_music::Request>,
+) -> Result<Json<Value>> {
+    Ok(Json(
+        engine
+            .start_chapter_music(id, request)
+            .await?
+            .snapshot(false),
+    ))
 }
 #[derive(Deserialize)]
 struct Prepare {
@@ -178,10 +326,16 @@ async fn operation(State(engine): Shared, Path(id): Path<String>) -> Result<Json
             StatusCode::NOT_FOUND,
         )
     })?;
-    Ok(Json(job.snapshot(true)))
+    let mut value = job.snapshot(true);
+    if value["state"] == "completed" && value["result"].is_object() && engine.store.has_lease(&id) {
+        value["result"]["_resourceLease"] = id.into();
+    }
+    Ok(Json(value))
 }
 async fn cancel(State(engine): Shared, Path(id): Path<String>) -> Result<Json<Value>> {
-    Ok(Json(engine.cancel_job(&id)?))
+    let state = engine.cancel_job(&id)?;
+    engine.release_resources(&id);
+    Ok(Json(state))
 }
 async fn cache_status(State(engine): Shared) -> Result<Json<Value>> {
     Ok(Json(engine.cache_status().await?))
@@ -226,86 +380,5 @@ async fn media(
 }
 
 pub async fn serve_media(engine: &Engine, name: &str, headers: &HeaderMap) -> Result<Response> {
-    let path = safe_path(&engine.store.directory, name)?;
-    let mut file = tokio::fs::File::open(&path)
-        .await
-        .map_err(|error| ApiError(error.into(), StatusCode::NOT_FOUND))?;
-    let size = file.metadata().await.map_err(anyhow::Error::from)?.len();
-    let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    if size == 0 && range.is_some() {
-        return Ok(range_error(size));
-    }
-    let (start, end, partial) = if let Some(range) = range {
-        let Some(range) = range.strip_prefix("bytes=").filter(|s| !s.contains(',')) else {
-            return Ok(range_error(size));
-        };
-        let Some((first, last)) = range.split_once('-') else {
-            return Ok(range_error(size));
-        };
-        if first.is_empty() {
-            let Some(length) = last.parse::<u64>().ok().filter(|n| *n > 0) else {
-                return Ok(range_error(size));
-            };
-            (size.saturating_sub(length), size.saturating_sub(1), true)
-        } else {
-            let Some(start) = first.parse::<u64>().ok().filter(|start| *start < size) else {
-                return Ok(range_error(size));
-            };
-            let end = if last.is_empty() {
-                size.saturating_sub(1)
-            } else {
-                let Some(end) = last.parse::<u64>().ok().filter(|end| *end >= start) else {
-                    return Ok(range_error(size));
-                };
-                end.min(size.saturating_sub(1))
-            };
-            (start, end, true)
-        }
-    } else {
-        (0, size.saturating_sub(1), false)
-    };
-    let length = if size == 0 { 0 } else { end - start + 1 };
-    file.seek(std::io::SeekFrom::Start(start))
-        .await
-        .map_err(anyhow::Error::from)?;
-    let extension = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    let mime = match extension {
-        "png" => "image/png",
-        "webp" => "image/webp",
-        "jpg" | "jpeg" => "image/jpeg",
-        "wav" => "audio/wav",
-        "ogg" => "audio/ogg",
-        "mp3" => "audio/mpeg",
-        "mp4" => "video/mp4",
-        "webm" => "video/webm",
-        "json" => "application/json",
-        "ttf" => "font/ttf",
-        "otf" => "font/otf",
-        _ => "application/octet-stream",
-    };
-    let body = Body::from_stream(tokio_util::io::ReaderStream::new(file.take(length)));
-    let mut response = Response::builder()
-        .status(if partial {
-            StatusCode::PARTIAL_CONTENT
-        } else {
-            StatusCode::OK
-        })
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_LENGTH, length)
-        .header(header::CACHE_CONTROL, "no-store");
-    if partial {
-        response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
-    }
-    Ok(response.body(body).map_err(anyhow::Error::from)?)
-}
-fn range_error(size: u64) -> Response {
-    Response::builder()
-        .status(StatusCode::RANGE_NOT_SATISFIABLE)
-        .header(header::CONTENT_RANGE, format!("bytes */{size}"))
-        .body(Body::empty())
-        .unwrap()
+    Ok(crate::media_response::serve(engine, name, headers).await?)
 }

@@ -67,6 +67,10 @@ try {
     }),
   ]);
   assert(page, 'Application document missing');
+  await page.waitForSelector('meta[name="arkreader-verification"]', {
+    state: 'attached',
+    timeout: 30000,
+  });
   console.log('Attached Android WebView', pid);
   page.setDefaultTimeout(45000);
   page.on('pageerror', (error) => errors.push(error.message));

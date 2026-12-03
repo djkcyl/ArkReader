@@ -1,0 +1,9 @@
+# Historical catalogue metadata
+
+`historical-catalogue.json.gz` and `historical-bindings.json.gz` are verified metadata seeds for the optional PRTS historical recovery feature. They contain entry tables, resource routes, version identities and package checksums, with no story scripts or image/audio/video payloads.
+
+The catalogue covers 370 ready Android archives exposed by [the PRTS archive API](https://torappu.prts.wiki/api/v1/scalar), from 2020-07-08 through resource `26-11-27-15-06-12-14016618`. Entry/review tables were read from checksum-verified original packages. Resource bindings were checked against each archive's original routing and dependency manifests. The bindings seed contains 192 lookup results and four matching story-variable table bindings, including the three original activity-entry illustrations used when a StoryReview cover was never available. The catalogue labels these images as activity-entry art. Chapter-music bindings include the default tracks for act24side, act54side and act1sandbox, plus six variant clips for act10d5, act15d5, act44side and act53side. Each uses the newest matching route found through archive 370; no audio payloads are embedded.
+
+These records avoid rescanning the same historical versions on each new installation. Runtime queries the archive version list, checks newer entries, preserves the active source's resources, and downloads selected original packages on demand. Recorded versions and hashes identify specific historical inputs; they are not a version allowlist.
+
+The engine writes checksummed metadata receipts under the library's `archives` directory. Seed generation preserves those receipt structures and their SHA-256 values. Updates must come from verified catalogue/binding receipts, and must not introduce hand-guessed file identities or replacement artwork.

@@ -21,6 +21,10 @@ use tower::ServiceExt;
 #[path = "app_update.rs"]
 mod app_update;
 
+#[cfg(feature = "verification")]
+#[path = "../tests/support/verification.rs"]
+mod verification;
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[path = "webview_health.rs"]
 mod webview_health;
@@ -28,12 +32,12 @@ mod webview_health;
 #[path = "window_drag.rs"]
 mod window_drag;
 
-const CSP:&str="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+const CSP:&str="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://127.0.0.1:*; media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 struct AppState {
     engine: Mutex<Option<Arc<Engine>>>,
     router: Mutex<Option<axum::Router>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     media_stream: Mutex<Option<arkreader_resource_engine::media_stream::MediaStream>>,
     library: PathBuf,
     playing: AtomicBool,
@@ -49,12 +53,8 @@ struct AppState {
 }
 
 fn diagnostic(app: &tauri::AppHandle, event: &str, message: &str) {
-    if std::env::var_os("ARKREADER_VERIFY_HIDDEN").is_some() {
-        eprintln!(
-            "ARKREADER_DIAGNOSTIC {event} {}",
-            serde_json::to_string(message).unwrap_or_default()
-        );
-    }
+    #[cfg(feature = "verification")]
+    verification::log(event, message);
     if let Ok(directory) = app.path().app_log_dir() {
         let _ = fs::create_dir_all(&directory);
         let path = directory.join("startup.log");
@@ -205,7 +205,7 @@ fn launch(app: tauri::AppHandle) {
                 );
             let native = Engine::with_decoder(data, render_root, Decoder { executable })
                 .map_err(|e| e.to_string())?;
-            #[cfg(target_os = "linux")]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
                 let stream =
                     arkreader_resource_engine::media_stream::MediaStream::start(native.clone())
@@ -216,7 +216,9 @@ fn launch(app: tauri::AppHandle) {
             let router = arkreader_resource_engine::api::router(native.clone());
             *app.state::<AppState>().router.lock().unwrap() = Some(router);
             *app.state::<AppState>().engine.lock().unwrap() = Some(native.clone());
-            native.start(true).map_err(|e| e.to_string())?;
+            if !native.setup_required() {
+                native.start(true).map_err(|e| e.to_string())?;
+            }
             diagnostic(
                 &app,
                 "engine_ready",
@@ -293,7 +295,7 @@ async fn protocol(
     if !(request.uri().path().starts_with("/api/") || request.uri().path().starts_with("/media/")) {
         return Err("Unknown application resource".into());
     }
-    if request.uri().path().ends_with(".mp4") {
+    if request.uri().path().ends_with(".mp4") || request.uri().path().ends_with(".webm") {
         if let Some(value) = request
             .headers()
             .get("range")
@@ -438,7 +440,7 @@ async fn app_retry(app: tauri::AppHandle) -> Result<(), String> {
         }
     }
     if let Ok(engine) = engine(&app) {
-        if !engine.is_ready() && !engine.jobs.busy() {
+        if !engine.setup_required() && !engine.is_ready() && !engine.jobs.busy() {
             engine.start(false).map_err(|e| e.to_string())?;
         }
     } else {
@@ -484,25 +486,8 @@ fn app_ui_ready(app: tauri::AppHandle, epoch: Option<u64>) {
         "main_ui_ready",
         &state.ui_epoch.load(Ordering::SeqCst).to_string(),
     );
-    if std::env::var_os("ARKREADER_VERIFY_HIDDEN").is_some()
-        && std::env::var_os("ARKREADER_VERIFY_EXIT_READY").is_some()
-    {
-        if let Some(path) = std::env::var_os("ARKREADER_VERIFY_SCRIPT") {
-            let result = fs::read_to_string(path)
-                .map_err(|error| error.to_string())
-                .and_then(|script| {
-                    app.get_webview_window("main")
-                        .ok_or_else(|| "Verification window missing".to_owned())?
-                        .eval(&script)
-                        .map_err(|error| error.to_string())
-                });
-            match result {
-                Ok(()) => return,
-                Err(error) => diagnostic(&app, "verification_failed", &error),
-            }
-        }
-        app_quit(app);
-    }
+    #[cfg(feature = "verification")]
+    verification::ready(app);
 }
 #[tauri::command]
 fn app_ui_failed(app: tauri::AppHandle, message: String, epoch: Option<u64>) {
@@ -550,6 +535,7 @@ async fn app_startup_progress(app: tauri::AppHandle) -> Result<Value, String> {
             value = json!({});
         }
         value["skinReady"] = status["startupSkinReady"].clone();
+        value["setupRequired"] = status["setupRequired"].clone();
         value["cursorReady"] = status["cursorReady"].clone();
         value["versionNotice"] = status["resourceUpdate"]["warning"].clone();
         if engine.is_ready() {
@@ -596,7 +582,7 @@ fn app_quit(app: tauri::AppHandle) {
         let _ = app.save_window_state(flags);
     }
     tauri::async_runtime::spawn(async move {
-        #[cfg(target_os = "linux")]
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let stream = app.state::<AppState>().media_stream.lock().unwrap().take();
             if let Some(stream) = stream {
@@ -630,10 +616,9 @@ fn app_open_library(app: tauri::AppHandle) -> Result<(), String> {
 pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     webview_health::configure_process();
-    let mut context = tauri::generate_context!();
-    if std::env::var_os("ARKREADER_VERIFY_HIDDEN").is_some() {
-        context.config_mut().identifier = format!("io.arkreader.verify.p{}", std::process::id());
-    }
+    let context = tauri::generate_context!();
+    #[cfg(feature = "verification")]
+    let context = verification::context(context);
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init());
@@ -684,7 +669,7 @@ pub fn run() {
             app.manage(AppState {
                 engine: Mutex::new(None),
                 router: Mutex::new(None),
-                #[cfg(target_os = "linux")]
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 media_stream: Mutex::new(None),
                 library,
                 playing: AtomicBool::new(false),
@@ -716,6 +701,7 @@ pub fn run() {
                     "window.__ARKREADER_PLATFORM__={};document.addEventListener('contextmenu',e=>e.preventDefault());",
                     serde_json::to_string(std::env::consts::OS).unwrap()
                 ))
+                .on_page_load(|window,payload|{if matches!(payload.event(),tauri::webview::PageLoadEvent::Started){if let Ok(engine)=engine(window.app_handle()){tauri::async_runtime::spawn(async move {engine.reset_view();});}}})
                 .build()?;
             }
             launch(app.handle().clone());

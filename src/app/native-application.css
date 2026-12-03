@@ -104,7 +104,7 @@ body.app-native-ui #catalog-nav button[aria-pressed='true']::before {
 body.app-native-ui :is(.archive-card, .operator-card, .topic-card) {
   border-radius: 0;
 }
-body.app-native-ui .archive-card .card-info {
+body.app-native-ui .archive-card:not(.operator-card) .card-info {
   background: #303235;
 }
 body.app-native-ui :is(#story-search, #cache-search, #faction-search, .desktop-path) {
@@ -238,7 +238,8 @@ body.app-native-ui .library-path-row .ark-action {
 }
 body.app-native-ui .desktop-toast {
   border-radius: 0;
-  background: #303235 url('/media/native-notice-bg.png') center/100% 100%;
+  background: #303235 var(--ui-media-native-notice-bg, url('/media/native-notice-bg.png'))
+    center/100% 100%;
   color: #fff;
 }
 body.app-native-ui #desktop-audio .desktop-page-heading {
@@ -329,12 +330,16 @@ body.app-native-ui .home-music-track input {
   appearance: none;
   width: 13px;
   height: 16px;
-  background: url('/media/native-playback-chosen.png') center / contain no-repeat;
+  background: var(--ui-media-native-playback-chosen, url('/media/native-playback-chosen.png'))
+    center / contain no-repeat;
   border: 0;
   border-radius: 0;
 }
 body.app-native-ui .home-music-track input:checked {
-  background-image: url('/media/native-playback-current.png');
+  background-image: var(
+    --ui-media-native-playback-current,
+    url('/media/native-playback-current.png')
+  );
 }
 body.app-native-ui .home-music-track strong {
   font-size: 14px;
@@ -510,14 +515,6 @@ body.app-native-ui :is(#script-toggle, #script-follow) {
   }
   body.app-native-ui .cache-filters label {
     flex: 1 1 0;
-  }
-  body.app-native-ui .cache-policy {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 12px;
-  }
-  body.app-native-ui .cache-policy .ark-action {
-    align-self: flex-start;
   }
   body.app-native-ui .library-tabs {
     gap: 8px;

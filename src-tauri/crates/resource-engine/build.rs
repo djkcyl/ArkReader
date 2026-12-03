@@ -91,6 +91,15 @@ fn main() {
                     | "src/session.rs"
                     | "src/runtime.rs"
                     | "src/native_catalog/resources.rs"
+                    | "src/updates.rs"
+                    | "src/archives.rs"
+                    | "src/archives/catalog.rs"
+                    | "src/archives/metadata.rs"
+                    | "src/archives/inventory.rs"
+                    | "assets/historical-catalogue.json.gz"
+                    | "assets/historical-bindings.json.gz"
+                    | "assets/historical-resources.md"
+                    | "assets/compatibility_baseline.json"
             )
         });
         if !administrative {

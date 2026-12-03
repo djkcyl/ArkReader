@@ -2,6 +2,7 @@ import { copyGlitch, interpolateGlitch, type GlitchPreset } from './character-gl
 import { ViewingProgressTracker } from '../core/viewing-progress';
 import {
   scriptIdentity,
+  matchesScriptIdentity,
   type PlaybackAction,
   type PlaybackPosition,
 } from '../core/playback-position';
@@ -161,6 +162,8 @@ export interface Visual {
 export interface Pack {
   unresolvedSoundKeys?: string[];
   unresolvedMusicKeys?: string[];
+  audioCorrections?: { variable: string; resource: string }[];
+  warnings?: { code: string; message: string; resources?: string[] }[];
   summary?: string;
   id: string;
   version?: string;
@@ -172,6 +175,7 @@ export interface Pack {
   errors: unknown[];
 }
 export interface SlotTransform {
+  rotationZ?: number;
   x: number;
   y: number;
   sx: number;
@@ -360,6 +364,14 @@ export class StoryPlayer {
   scheduler: Scheduler;
   readonly viewingProgress: ViewingProgressTracker;
   readonly scriptIdentity: string;
+  matchesPosition(position: PlaybackPosition): boolean {
+    return matchesScriptIdentity(
+      position.script,
+      this.pack.script,
+      this.pack.variables,
+      this.scriptIdentity,
+    );
+  }
   playbackStep = 0;
   readonly executedCommands = new Map<number, number>();
   private playbackActions: PlaybackAction[] = [];
@@ -620,7 +632,7 @@ export class StoryPlayer {
     if (Number.isInteger(savedSpeed) && savedSpeed >= 0 && savedSpeed < buttonAutoSpeeds.length)
       this.buttonSpeed = savedSpeed;
     const commands = parseScript(pack.script, pack.variables);
-    this.scriptIdentity = scriptIdentity(pack.script, pack.variables);
+    this.scriptIdentity = scriptIdentity(pack.script, pack.variables, commands);
     this.viewingProgress = new ViewingProgressTracker(commands.length);
     this.story = parseStoryHeader(commands);
     this.reader = new ReaderModel(commands, (value) => this.translate(value));
@@ -1009,6 +1021,7 @@ export class StoryPlayer {
           if (this.slotClears.get(name) !== token) return;
           this.kill(parent);
           parent.x = parent.y = 0;
+          parent.rotationZ = 0;
           parent.sx = parent.sy = 1;
           parent.shakeX = parent.shakeY = 0;
           this.slotClears.delete(name);
@@ -1212,6 +1225,36 @@ export class StoryPlayer {
           zoomTween('sx', num(p, 'scale', 1) / (layout?.scale.x ?? 1));
           zoomTween('sy', num(p, 'scale', 1) / (layout?.scale.y ?? 1));
         } else this.slotMotion(sequence, duration, delay, () => {});
+      }
+    }
+    if (p.angle !== undefined) {
+      const angle = num(p, 'angle', NaN);
+      if (Number.isFinite(angle)) {
+        if (duration <= 1e-5) parent.rotationZ = angle;
+        else {
+          // CharRotate kills independent tweens of _offset; nested sequence
+          // children remain. CreateRotateTween uses directed WorldAxisAdd.
+          this.tweens = this.tweens.filter(
+            (t) => t.sequence || t.shake || (t.owner !== parent && t.motionTarget !== parent),
+          );
+          const delta = imageRotationDelta(
+            parent.rotationZ ?? 0,
+            angle,
+            bool(p, 'inverse'),
+            Math.trunc(num(p, 'circles', 0)),
+          );
+          let from: number | undefined;
+          this.slotMotion(
+            sequence,
+            duration,
+            delay,
+            (t) => {
+              from ??= parent.rotationZ ?? 0;
+              parent.rotationZ = from + delta * t;
+            },
+            parent,
+          );
+        }
       }
     }
     if (p.x !== undefined) parent.x = num(p, 'x', parent.x);

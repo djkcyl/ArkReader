@@ -387,6 +387,7 @@ pub fn build(index: &Index, metadata: &Metadata) -> Result<Catalog> {
             i
         } else {
             match kind {
+                StoryKind::CrisisEntry => b.group(parent, "危机合约", Category::Other),
                 StoryKind::RoguelikeEntry | StoryKind::RoguelikeEnding => b.group(
                     parent,
                     &format!("集成战略 {}", parent.trim_start_matches("ro")),
@@ -429,7 +430,10 @@ pub fn build(index: &Index, metadata: &Metadata) -> Result<Catalog> {
                 tag = "影片".into();
                 order = -1;
             }
-            StoryKind::RoguelikeEntry | StoryKind::SandboxEntry | StoryKind::InterlockEntry => {
+            StoryKind::RoguelikeEntry
+            | StoryKind::SandboxEntry
+            | StoryKind::InterlockEntry
+            | StoryKind::CrisisEntry => {
                 title = "开篇".into();
                 order = -1;
             }
@@ -437,6 +441,15 @@ pub fn build(index: &Index, metadata: &Metadata) -> Result<Catalog> {
                 title = format!("结局 {}", id.rsplit('_').next().unwrap_or_default())
             }
             StoryKind::ActivityAnnouncement => title = "活动开场".into(),
+            StoryKind::SandboxPostbattleStory if id.starts_with("activities/act1sandbox/") => {
+                title = format!("结局 {}", id.rsplit('_').next().unwrap_or_default());
+                order = id
+                    .rsplit('_')
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(order);
+                tag = "幕间".into();
+            }
             _ => {}
         }
         let key = entry

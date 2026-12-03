@@ -20,6 +20,7 @@
   inset: 0;
   width: min(780px, calc(100vw - 32px));
   max-height: calc(100dvh - 96px);
+  overflow: hidden;
   margin: auto;
   padding: 0;
   border: 1px solid #b2c4cd;
@@ -220,20 +221,20 @@
 }
 .operator-attributes {
   font-size: 10px;
-  color: #6e8996;
+  color: #526873;
   line-height: 1.7;
   letter-spacing: 0.3px;
 }
 .operator-faction {
   font-size: 10px;
-  color: #8799a1;
+  color: #586d78;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   margin: 3px 0 8px;
 }
-.operator-card:hover .operator-attributes,
-.operator-card:hover .operator-faction {
+.operator-card:is(:hover, :focus-visible) .operator-attributes,
+.operator-card:is(:hover, :focus-visible) .operator-faction {
   color: #accbd1;
 }
 .operator-detail .operator-attributes {

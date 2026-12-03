@@ -1,3 +1,4 @@
+import type { RasterImage } from './asset-load';
 import { interludeNodeScale, interludeNodeValue } from './interludes';
 import { InterludeWave } from './interlude-wave';
 import { loadFont, loadImage, releaseFont } from './asset-load';
@@ -21,7 +22,7 @@ export function interludeRect(node: InterludeNode, parent: Box) {
 }
 export class InterludeRenderer {
   private labelFont?: FontFace;
-  private images = new Map<string, HTMLImageElement>();
+  private images = new Map<string, RasterImage>();
   private tinted = new Map<string, HTMLCanvasElement>();
   private wave = new InterludeWave();
   frames = 0;

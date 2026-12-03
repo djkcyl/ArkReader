@@ -82,13 +82,8 @@ export interface NativeCatalogLayout {
 }
 
 type Matrix = [number, number, number, number, number, number];
-export function nativeImage(url: string): HTMLImageElement {
-  const image = document.createElement('img');
-  image.alt = '';
-  image.draggable = false;
-  if (image.getAttribute('src') !== url) image.src = url;
-  return image;
-}
+import { catalogImage as nativeImage } from './native-catalog-images';
+export { nativeImage };
 let tintId = 0;
 /** DynamicSprite's sliced mesh is continuous. Rasterize it as one image so
  * fractional atlas cuts cannot leave CSS border-image seams behind labels. */
@@ -569,6 +564,9 @@ export class NativeCatalogPainter {
   paragraphLineHeight(font?: string): number {
     return this.paragraphLineHeights.get(font ?? '') ?? 1.5;
   }
+  fontFamily(root: string, path: string): string {
+    return this.fonts.get(this.prefab(root).nodes[path]?.font ?? '') ?? 'ArkNative, sans-serif';
+  }
   text(root: string, path: string, value: string, size?: [number, number]): HTMLElement {
     const prefab = this.prefab(root),
       profile = prefab.nodes[path];
@@ -583,7 +581,7 @@ export class NativeCatalogPainter {
       const c = profile.color ?? profile.text!.color;
       node.style.color = `rgba(${c.r * 255},${c.g * 255},${c.b * 255},${c.a})`;
     });
-    node.style.fontFamily = this.fonts.get(profile.font ?? '') ?? 'ArkNative, sans-serif';
+    node.style.fontFamily = this.fontFamily(root, path);
     node.style.fontSize = `${profile.text.size}px`;
     // Unity anchors a single line by ascent/descent; CSS 'normal' adds the
     // font's line gap on both edges (Noto's gap is half an em).
@@ -665,7 +663,15 @@ export class NativeCatalogPainter {
         item.style.borderStyle = 'solid';
         item.style.borderColor = 'transparent';
         item.style.borderWidth = widths.map((v) => `${v}px`).join(' ');
-        item.style.borderImageSource = `url("${node.graphic!.image.url}")`;
+        const image = nativeImage(node.graphic!.image.url);
+        image.hidden = true;
+        item.append(image);
+        void image.decode().then(
+          () => {
+            item.style.borderImageSource = `url("${image.src}")`;
+          },
+          () => {},
+        );
         item.style.borderImageSlice = `${values.join(' ')} fill`;
         item.style.borderImageWidth = widths.map((v) => `${v}px`).join(' ');
         item.style.borderImageRepeat = 'stretch';

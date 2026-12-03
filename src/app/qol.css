@@ -122,15 +122,6 @@
   padding: 24px;
   margin-top: 16px;
 }
-.cache-policy {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-}
-.cache-policy > div {
-  flex: 1;
-  min-width: 0;
-}
 .library-path-row {
   display: flex;
   align-items: stretch;
@@ -170,16 +161,8 @@
   font-size: 12px;
   margin: 12px 0 6px;
 }
-.desktop-page .library-location p:last-child,
-.desktop-page .cache-policy p {
+.desktop-page .library-location p:last-child {
   margin-bottom: 0;
-}
-.cache-policy small {
-  font-size: 11px;
-  color: #91a3ab;
-}
-.cache-policy > button {
-  flex-shrink: 0;
 }
 .desktop-toast {
   position: fixed;
@@ -251,12 +234,6 @@
 @media (prefers-reduced-motion: reduce) {
   .catalog-skeleton span {
     animation: none;
-  }
-}
-@media (max-width: 1000px) {
-  .cache-policy {
-    align-items: flex-start;
-    flex-direction: column;
   }
 }
 @media (max-width: 700px) {

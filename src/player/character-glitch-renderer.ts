@@ -1,9 +1,10 @@
+import type { RasterImage } from './asset-load';
 import type { GlitchPreset } from './character-glitch';
 export interface GlitchTextures {
-  main: HTMLImageElement;
-  alpha: HTMLImageElement;
-  face?: HTMLImageElement;
-  faceAlpha?: HTMLImageElement;
+  main: RasterImage;
+  alpha: RasterImage;
+  face?: RasterImage;
+  faceAlpha?: RasterImage;
   split: boolean;
   faceRect?: {
     x: number;
@@ -42,7 +43,7 @@ export class CharacterGlitchRenderer {
   readonly canvas = document.createElement('canvas');
   readonly gl: WebGLRenderingContext;
   private program: WebGLProgram;
-  private textures = new Map<HTMLImageElement, WebGLTexture>();
+  private textures = new Map<RasterImage, WebGLTexture>();
   constructor() {
     const g = this.canvas.getContext('webgl', {
       alpha: true,
@@ -80,7 +81,7 @@ export class CharacterGlitchRenderer {
     g.enableVertexAttribArray(0);
     g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
   }
-  private bind(image: HTMLImageElement, unit: number, name: string) {
+  private bind(image: RasterImage, unit: number, name: string) {
     const g = this.gl;
     g.activeTexture(g.TEXTURE0 + unit);
     let t = this.textures.get(image);

@@ -134,7 +134,10 @@ body.app-native-ui :is(#app, #home-music-panel) button.ark-close::before {
   inset: 2px;
   width: auto;
   height: auto;
-  background-image: url('/media/native-judge-cancel-icon.png');
+  background-image: var(
+    --ui-media-native-judge-cancel-icon,
+    url('/media/native-judge-cancel-icon.png')
+  );
 }
 .ark-widget-art {
   position: absolute;
@@ -315,21 +318,72 @@ body.app-native-ui .ark-select-options > button:is([aria-selected='true'], :focu
 body.app-native-ui .ark-select-options > button[aria-selected='true'] {
   box-shadow: inset 3px 0 #00ade3;
 }
-body.app-native-ui :is(.cache-choice, .faction-tools) input[type='checkbox'] {
+body.app-native-ui input.ark-choice-input {
   appearance: none;
   width: 20px;
   height: 20px;
   flex: none;
   margin: 0 5px 0 0;
   vertical-align: middle;
-  border: 1px solid #747a7e;
+  border: 4px solid transparent;
+  border-image: var(--ark-dropdown-normal) var(--ark-dropdown-normal-slice) / 4px stretch;
   border-radius: 0;
-  background: #eee;
+  background: transparent;
   cursor: pointer;
 }
-body.app-native-ui :is(.cache-choice, .faction-tools) input[type='checkbox']:checked {
-  background: #008cba url('/media/native-judge-confirm-icon.png') center / 15px 15px no-repeat;
-  border-color: #008cba;
+body.app-native-ui input.ark-choice-input:checked {
+  border-image-source: var(--ark-dropdown-selected);
+  background: #008cba
+    var(--ui-media-native-judge-confirm-icon, url('/media/native-judge-confirm-icon.png')) center /
+    15px 15px no-repeat;
+}
+body.app-native-ui input.ark-choice-input:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+body.app-native-ui input.ark-input {
+  border: 0;
+  border-bottom: 2px solid #6b7075;
+  border-radius: 0;
+  background: #f0f1f2;
+  color: #363b40;
+  font-family: ArkNative, 'Microsoft YaHei', sans-serif;
+}
+body.app-native-ui input.ark-choice-input:focus-visible {
+  outline: 2px solid #00ade3;
+  outline-offset: 3px;
+}
+body.app-native-ui :is(.source-version-refresh, .shelf-restart).ark-action {
+  --ark-control-height: 30px;
+  --ark-control-font: 12px;
+  --ark-control-padding: 12px;
+}
+body.app-native-ui .resource-history-option {
+  justify-content: space-between;
+  min-height: 42px;
+}
+body.app-native-ui .download-actions {
+  flex-wrap: wrap;
+  gap: 14px;
+}
+body.app-native-ui #script-panel header {
+  min-height: 42px;
+  gap: 12px;
+  padding: 5px 12px;
+}
+body.app-native-ui #script-panel button.ark-action {
+  --ark-control-height: 26px;
+  --ark-control-min: 54px;
+  --ark-control-padding: 8px;
+  --ark-control-font: 12px;
+  width: 54px;
+  min-width: 54px;
+  height: 26px;
+  min-height: 26px;
+}
+body.app-native-ui #script-panel button.ark-close {
+  width: 26px;
+  min-width: 26px;
 }
 body.app-native-ui .filter-chip {
   position: relative;

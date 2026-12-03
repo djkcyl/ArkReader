@@ -98,49 +98,46 @@ pub fn export(
     index: &Index,
     picture: &Picture,
 ) -> Result<media::ImageFile> {
+    let images = picture
+        .parts
+        .iter()
+        .map(|p| part(env, route(index, p)?, p))
+        .collect::<Result<Vec<_>>>()?;
+    compose(store, picture, images)
+}
+pub fn part(env: &Unity, route: &Route, part: &Part) -> Result<crate::image_plan::ImagePlan> {
+    let ids = env.routed_objects(route)?;
+    let pixels = if let Some(&id) = ids
+        .iter()
+        .find(|&&id| env.object(id).is_ok_and(|o| o.class_id() == 213))
+    {
+        media::sprite(env, id)?.0
+    } else {
+        let id = *ids
+            .iter()
+            .find(|&&id| env.object(id).is_ok_and(|o| o.class_id() == 28))
+            .context("Gallery image object missing")?;
+        media::texture(env, id)?
+    };
+    if part.width > 0 && part.height > 0 {
+        ensure!(
+            part.width <= 16384 && part.height <= 16384,
+            "Gallery image too large"
+        );
+        pixels.resize(part.width, part.height)
+    } else {
+        Ok(pixels)
+    }
+}
+pub fn compose(
+    store: &MediaStore,
+    picture: &Picture,
+    images: Vec<crate::image_plan::ImagePlan>,
+) -> Result<media::ImageFile> {
     ensure!(
         (0..=2).contains(&picture.direction),
         "Unsupported gallery composition"
     );
-    let mut images = Vec::new();
-    for part in &picture.parts {
-        let route = route(index, part)?;
-        let path = route
-            .container
-            .as_deref()
-            .context("Gallery image container missing")?;
-        let ids = env
-            .containers
-            .get(&path.to_lowercase())
-            .context("Gallery image not in bundle")?;
-        let pixels = if let Some(&id) = ids
-            .iter()
-            .find(|&&id| env.object(id).is_ok_and(|o| o.class_id() == 213))
-        {
-            media::sprite(env, id)?.0
-        } else {
-            let id = *ids
-                .iter()
-                .find(|&&id| env.object(id).is_ok_and(|o| o.class_id() == 28))
-                .context("Gallery image object missing")?;
-            media::texture(env, id)?
-        };
-        let pixels = if part.width > 0 && part.height > 0 {
-            ensure!(
-                part.width <= 16384 && part.height <= 16384,
-                "Gallery image too large"
-            );
-            image::imageops::resize(
-                &pixels,
-                part.width,
-                part.height,
-                image::imageops::FilterType::Triangle,
-            )
-        } else {
-            pixels
-        };
-        images.push(pixels);
-    }
     ensure!(!images.is_empty(), "Gallery contains no image");
     if images.len() == 1 {
         return store.image(&images[0]);
@@ -159,15 +156,6 @@ pub fn export(
         u64::from(width) * u64::from(height) <= 128 * 1024 * 1024,
         "Gallery composition too large"
     );
-    let mut result = image::RgbaImage::new(width, height);
-    let (mut x, mut y) = (0, 0);
-    for image in images {
-        image::imageops::overlay(&mut result, &image, x, y);
-        if picture.direction == 1 {
-            x += i64::from(image.width());
-        } else {
-            y += i64::from(image.height());
-        }
-    }
+    let result = crate::image_plan::ImagePlan::compose(images, picture.direction)?;
     store.image(&result)
 }

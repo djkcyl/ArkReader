@@ -54,7 +54,10 @@ export class SpineKV {
     const loader = new spine.AtlasAttachmentLoader({
         findRegion: (name: string) => atlases.map((a) => a.findRegion(name)).find(Boolean),
       } as spine.TextureAtlas),
-      reader = new spine.SkeletonJson(loader);
+      reader =
+        profile.skeleton instanceof Uint8Array
+          ? new spine.SkeletonBinary(loader)
+          : new spine.SkeletonJson(loader);
     reader.scale = profile.scale;
     const data = reader.readSkeletonData(profile.skeleton);
     this.skeleton = new spine.Skeleton(data);

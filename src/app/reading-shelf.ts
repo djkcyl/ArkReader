@@ -191,9 +191,11 @@ export class ReadingShelf {
     this.previews.source(id, source);
   }
   update(id: string, progress: ViewingProgress, position?: PlaybackPosition) {
+    const complete = this.data.progress[id]?.complete;
     if (!recordProgress(this.data, id, progress, position)) return;
     this.dirty = true;
     this.changed(this.data.progress);
+    if (complete !== this.data.progress[id]?.complete) this.notifyProgress();
     if (!this.saveTimer) this.saveTimer = setTimeout(() => this.flush(), 500);
   }
   flush() {
@@ -208,6 +210,12 @@ export class ReadingShelf {
     } catch {
       this.dirty = true;
     }
+    this.notifyProgress();
+  }
+  private notifyProgress() {
+    document.dispatchEvent(
+      new CustomEvent('arkreader-reading-progress', { detail: this.data.progress }),
+    );
   }
   private show(tab: LibraryTab) {
     const previous = this.mode;

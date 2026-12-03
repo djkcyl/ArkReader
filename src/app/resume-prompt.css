@@ -19,6 +19,12 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+#action-confirm-detail {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 14em;
+}
 
 /* Library management confirmations need readable text in portrait windows. */
 @media (max-width: 700px) {
@@ -55,7 +61,7 @@
     padding: 0;
     gap: 12px;
   }
-  #action-confirm-heading {
+  #action-confirm #action-confirm-heading {
     font-size: 17px;
   }
   #action-confirm .prompt-track {

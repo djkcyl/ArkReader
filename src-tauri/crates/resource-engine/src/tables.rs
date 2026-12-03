@@ -1,6 +1,7 @@
 use crate::{flat::Flat, model::*};
 use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
+mod legacy;
 
 pub const PROFESSIONS: [(i32, &str); 8] = [
     (512, "先锋"),
@@ -28,6 +29,12 @@ const TRIGGERS: [&str; 12] = [
 ];
 
 pub fn review(raw: &[u8]) -> Result<Vec<ReviewGroup>> {
+    review_flat(raw).or_else(|flat_error| match crate::archives::text::document(raw) {
+        Ok(value) => legacy::reviews(value),
+        Err(_) => Err(flat_error),
+    })
+}
+fn review_flat(raw: &[u8]) -> Result<Vec<ReviewGroup>> {
     let f = Flat::new(raw)?;
     f.pairs(f.root()?, 4)?
         .into_iter()
@@ -79,6 +86,12 @@ pub fn review(raw: &[u8]) -> Result<Vec<ReviewGroup>> {
 }
 
 pub fn story_entries(raw: &[u8]) -> Result<Vec<StoryEntry>> {
+    story_entries_flat(raw).or_else(|flat_error| match crate::archives::text::document(raw) {
+        Ok(value) => legacy::entries(value),
+        Err(_) => Err(flat_error),
+    })
+}
+fn story_entries_flat(raw: &[u8]) -> Result<Vec<StoryEntry>> {
     let f = Flat::new(raw)?;
     f.pairs(f.root()?, 4)?
         .into_iter()

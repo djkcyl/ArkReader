@@ -25,7 +25,7 @@ pub struct Request {
     pub picture: Option<String>,
 }
 impl Plan {
-    fn new(catalog: &Catalog, index: &crate::model::Index) -> Self {
+    fn new(catalog: &Catalog, index: &crate::model::Index, historical: bool) -> Self {
         let mut images = BTreeSet::new();
         let mut videos = BTreeSet::new();
         let mut background = |key: &str, movie: bool| {
@@ -51,7 +51,7 @@ impl Plan {
                     .image
                     .iter()
                     .chain(review.stories.values().filter_map(|s| s.image.as_ref()))
-                    .filter(|key| index.routes.contains_key(*key))
+                    .filter(|key| historical || index.routes.contains_key(*key))
                     .cloned(),
             );
         }
@@ -109,7 +109,7 @@ impl Engine {
         job: Arc<Progress>,
     ) -> Result<Value> {
         let catalog = self.native_catalog(&version).await?;
-        let mut plan = Plan::new(&catalog, &version.index);
+        let mut plan = Plan::new(&catalog, &version.index, version.archives.is_some());
         let all_image_bundles = plan
             .images
             .iter()
@@ -169,19 +169,17 @@ impl Engine {
             plan.pictures.clear();
         }
         let mut custom = BTreeMap::new();
+        let mut missing_custom = BTreeSet::new();
         let mut summaries = BTreeMap::new();
+        let mut archived_summaries = BTreeMap::new();
         if layout {
             for review in catalog.reviews.values() {
                 if let Some(key) = &review.custom {
-                    custom.insert(
-                        key.clone(),
-                        version
-                            .index
-                            .routes
-                            .get(key)
-                            .context("Official review card prefab missing")?
-                            .clone(),
-                    );
+                    if let Some(route) = version.index.routes.get(key) {
+                        custom.insert(key.clone(), route.clone());
+                    } else {
+                        missing_custom.insert(key.clone());
+                    }
                 }
                 for (id, row) in &review.stories {
                     if let Some(route) = row
@@ -190,15 +188,75 @@ impl Engine {
                         .and_then(|s| version.index.summaries.get(s))
                     {
                         summaries.insert(id.clone(), route.clone());
+                    } else if let (Some(summary), Some(archives)) =
+                        (&row.summary, &version.archives)
+                    {
+                        if let Some(binding) = archives.cached(&crate::archives::Lookup::Asset(
+                            format!("gamedata/story/[uc]info/{summary}"),
+                        ))? {
+                            archived_summaries.insert(id.clone(), binding);
+                        }
+                    }
+                }
+            }
+        }
+        let missing_keys = plan
+            .images
+            .iter()
+            .chain(&plan.videos)
+            .chain(&missing_custom)
+            .chain(
+                plan.pictures
+                    .values()
+                    .flat_map(|p| p.parts.iter().map(|p| &p.key)),
+            )
+            .filter(|key| !version.index.routes.contains_key(*key))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let mut recovered = BTreeMap::new();
+        if let Some(archives) = &version.archives {
+            let queries = missing_keys
+                .iter()
+                .map(|key| {
+                    let query = if key.starts_with("arts/ui/storyreview/") {
+                        crate::archives::Lookup::Suffix {
+                            prefix: "arts/ui/storyreview/".into(),
+                            suffix: format!("/{}", key.rsplit('/').next().unwrap()),
+                        }
+                    } else {
+                        crate::archives::Lookup::Asset(key.clone())
+                    };
+                    (key.clone(), query)
+                })
+                .collect::<BTreeMap<_, _>>();
+            if !queries.is_empty() {
+                let found = archives
+                    .find_many(
+                        &queries.values().cloned().collect(),
+                        &job.cancel,
+                        |done, total, label| {
+                            job.phase(Phase::History, "补齐历史目录画面…", done, total, label)
+                        },
+                    )
+                    .await?;
+                for (key, query) in queries {
+                    if let Some(binding) = found.get(&query) {
+                        recovered.insert(key, binding.clone());
                     }
                 }
             }
         }
         for key in plan.images.iter().chain(&plan.videos) {
             ensure!(
-                version.index.routes.contains_key(key),
+                version.index.routes.contains_key(key) || recovered.contains_key(key),
                 "原版目录资源不存在：{key}"
             );
+        }
+        for key in missing_custom {
+            let binding = recovered
+                .get(&key)
+                .with_context(|| format!("故事集卡片缺少可用资源：{key}"))?;
+            custom.insert(key, binding.route.clone());
         }
         let source = version.source.with_progress(job.clone());
         let exporter = Exporter {
@@ -210,17 +268,35 @@ impl Engine {
         let image_bundles: BTreeSet<_> = plan
             .images
             .iter()
-            .map(|key| version.index.routes[key].bundle.clone())
+            .filter_map(|key| version.index.routes.get(key).map(|r| r.bundle.clone()))
             .collect();
         let mut bundles = image_bundles.clone();
         bundles.extend(
             plan.videos
                 .iter()
-                .map(|key| version.index.routes[key].bundle.clone()),
+                .filter_map(|key| version.index.routes.get(key).map(|r| r.bundle.clone())),
         );
         // Decode one dependency group at a time, never open the entire CG library in memory.
         let mut picture_groups: BTreeMap<Vec<String>, Vec<gallery::Picture>> = BTreeMap::new();
+        let mut recovered_pictures = Vec::new();
         for picture in plan.pictures.values() {
+            if picture
+                .parts
+                .iter()
+                .any(|p| !version.index.routes.contains_key(&p.key))
+            {
+                ensure!(
+                    picture
+                        .parts
+                        .iter()
+                        .all(|p| version.index.routes.contains_key(&p.key)
+                            || recovered.contains_key(&p.key)),
+                    "回想图片缺少可用的历史资源：{}",
+                    picture.id
+                );
+                recovered_pictures.push(picture.clone());
+                continue;
+            }
             let mut own = BTreeSet::new();
             for part in &picture.parts {
                 own.insert(gallery::route(&version.index, part)?.bundle.clone());
@@ -236,7 +312,9 @@ impl Engine {
             bundles.extend(presentation::BUNDLES.iter().map(|n| (*n).to_owned()));
             bundles.extend(
                 custom
-                    .values()
+                    .iter()
+                    .filter(|(key, _)| !recovered.contains_key(*key))
+                    .map(|(_, route)| route)
                     .chain(summaries.values())
                     .map(|r| r.bundle.clone()),
             );
@@ -276,7 +354,13 @@ impl Engine {
             + usize::from(!summaries.is_empty())
             + image_bundles.len()
             + plan.videos.len()
-            + plan.pictures.len();
+            + plan.pictures.len()
+            + archived_summaries.len()
+            + plan
+                .images
+                .iter()
+                .filter(|key| recovered.contains_key(*key))
+                .count();
         let mut done = 0;
         let mut result =
             json!({"images":{},"videos":{},"pictures":{},"summaries":{},"layout":null});
@@ -333,9 +417,23 @@ impl Engine {
         done += usize::from(layout);
         for (key, route) in custom {
             job.phase(Phase::Convert, "准备故事集卡片…", done, total, &key);
+            let (card_source, card_index) = if let Some(binding) = recovered.get(&key) {
+                (
+                    binding
+                        .source(
+                            &self.data,
+                            job.cancel.clone(),
+                            !source.manifest.base_url.is_empty(),
+                        )?
+                        .with_progress(job.clone()),
+                    binding.index(&version.index),
+                )
+            } else {
+                (source.clone(), version.index.clone())
+            };
             let own: BTreeSet<_> = std::iter::once(route.bundle.clone())
                 .chain(planning::dependencies(
-                    &version.index,
+                    &card_index,
                     &BTreeSet::from([route.bundle.clone()]),
                 ))
                 .collect();
@@ -345,19 +443,18 @@ impl Engine {
                 &route,
                 &version.client.identity,
                 own.iter()
-                    .map(|name| source.manifest.entries[name].content_identity())
+                    .map(|name| card_source.manifest.entries[name].content_identity())
                     .collect::<Vec<_>>(),
             ))?;
             let value = if let Some(value) = self.restore_catalog(&signature, &job).await? {
                 value
             } else {
-                let inputs = own
-                    .into_iter()
-                    .map(|name| {
-                        let path = downloaded[&name].clone();
-                        (name, path)
-                    })
-                    .collect::<Vec<_>>();
+                let names = own.into_iter().collect::<Vec<_>>();
+                let paths = card_source.prefetch(&names, 4).await?;
+                if recovered.contains_key(&key) {
+                    version.archives.as_ref().unwrap().protect(&paths)?;
+                }
+                let inputs = names.into_iter().zip(paths).collect::<Vec<_>>();
                 let store = self.store.clone();
                 let cancel = job.cancel.clone();
                 let _permit = self.decode.acquire().await?;
@@ -437,6 +534,25 @@ impl Engine {
                 };
             done += 1;
         }
+        for (id, binding) in archived_summaries {
+            job.phase(Phase::Convert, "准备历史剧情简介…", done, total, &id);
+            let raw = binding
+                .text(
+                    &self.data,
+                    job.cancel.clone(),
+                    !source.manifest.base_url.is_empty(),
+                )
+                .await?;
+            result["summaries"][&id] = String::from_utf8(raw)
+                .context("Invalid historical story summary")?
+                .into();
+            let archived = binding.source(&self.data, job.cancel.clone(), false)?;
+            version
+                .archives
+                .as_ref()
+                .unwrap()
+                .protect(&[archived.cached_path(&binding.route.bundle)?])?;
+        }
         for bundle in image_bundles {
             crate::error::checkpoint(&job.cancel)?;
             job.phase(Phase::Convert, "准备曲谱画面…", done, total, &bundle);
@@ -476,8 +592,7 @@ impl Engine {
                     let mut images=BTreeMap::new();
                     for(key,route)in routes {
                         crate::error::checkpoint(&cancel)?;
-                        let container=route.container.as_deref().context("Catalog image has no container")?;
-                        let Some(ids)=env.containers.get(&container.to_lowercase()) else {continue;};
+                        let ids=env.routed_objects(&route)?;
                         if let Some(&id)=ids.iter().find(|&&id|env.object(id).is_ok_and(|o|o.class_id()==213)) {
                             let (pixels,sprite)=media::sprite(&env,id)?;
                             images.insert(key,json!({"image":store.image(&pixels)?,"sprite":media::sprite_metadata(&sprite)}));
@@ -496,6 +611,42 @@ impl Engine {
             );
             done += 1;
         }
+        for key in plan
+            .images
+            .iter()
+            .filter(|key| !version.index.routes.contains_key(*key))
+        {
+            let binding = &recovered[key];
+            job.phase(Phase::Convert, "准备历史目录画面…", done, total, key);
+            let signature = artifacts::fingerprint(&(crate::RESOURCE_REVISION, binding, key))?;
+            let value = if let Some(value) = self.restore_catalog(&signature, &job).await? {
+                value
+            } else {
+                let (env, paths) = binding
+                    .open(
+                        &self.data,
+                        &job,
+                        !version.source.manifest.base_url.is_empty(),
+                    )
+                    .await?;
+                version.archives.as_ref().unwrap().protect(&paths)?;
+                let route = binding.route.clone();
+                let store = self.store.clone();
+                let value=crate::runtime::blocking(move||{
+                    let ids=env.routed_objects(&route)?;
+                    if let Some(&id)=ids.iter().find(|&&id|env.object(id).is_ok_and(|o|o.class_id()==213)){
+                        let (pixels,sprite)=media::sprite(&env,id)?;Ok::<_,anyhow::Error>(json!({"image":store.image(&pixels)?,"sprite":media::sprite_metadata(&sprite)}))
+                    }else{
+                        let id=*ids.iter().find(|&&id|env.object(id).is_ok_and(|o|o.class_id()==28)).context("Historical directory image missing")?;
+                        Ok(json!({"image":store.image(&media::texture(&env,id)?)?}))
+                    }
+                }).await??;
+                self.store_catalog(&signature, &value, &job, keep).await?;
+                value
+            };
+            result["images"][key] = value;
+            done += 1;
+        }
         ensure!(
             plan.images
                 .iter()
@@ -503,24 +654,48 @@ impl Engine {
             "目录图片未能完整准备。"
         );
         for key in &plan.videos {
-            let bundle = &version.index.routes[key].bundle;
+            let archived = recovered.get(key);
+            let movie_source = if let Some(binding) = archived {
+                binding
+                    .source(
+                        &self.data,
+                        job.cancel.clone(),
+                        !source.manifest.base_url.is_empty(),
+                    )?
+                    .with_progress(job.clone())
+            } else {
+                source.clone()
+            };
+            let bundle = archived
+                .map(|b| &b.route.bundle)
+                .unwrap_or_else(|| &version.index.routes[key].bundle);
             job.phase(Phase::Convert, "准备动态背景…", done, total, bundle);
             let signature = artifacts::fingerprint(&(
                 crate::RESOURCE_REVISION,
                 "catalog-movie",
                 cfg!(target_os = "emscripten"),
-                source.manifest.entries[bundle].content_identity(),
+                movie_source.manifest.entries[bundle].content_identity(),
             ))?;
             let asset = if let Some(value) = self.restore_catalog(&signature, &job).await? {
                 value
             } else {
                 let _permit = self.decode.acquire().await?;
-                let value =
-                    serde_json::to_value(self.video.export(&source, bundle, &self.store).await?)?;
+                let value = serde_json::to_value(
+                    self.video
+                        .export(&movie_source, bundle, &self.store)
+                        .await?,
+                )?;
                 self.store_catalog(&signature, &value, &job, keep).await?;
                 value
             };
             result["videos"][key] = asset;
+            if archived.is_some() {
+                version
+                    .archives
+                    .as_ref()
+                    .unwrap()
+                    .protect(&[movie_source.cached_path(bundle)?])?;
+            }
             done += 1;
         }
         for (names, pictures) in picture_groups {
@@ -582,33 +757,51 @@ impl Engine {
             );
             done += count;
         }
+        for picture in recovered_pictures {
+            job.phase(
+                Phase::Convert,
+                "准备历史回想图片…",
+                done,
+                total,
+                &picture.id,
+            );
+            let mut images = Vec::new();
+            for part in &picture.parts {
+                let (env, route) = if let Some(route) = version.index.routes.get(&part.key) {
+                    (exporter.open(&route.bundle).await?, route.clone())
+                } else {
+                    let binding = &recovered[&part.key];
+                    let (env, _) = binding
+                        .open(&self.data, &job, !source.manifest.base_url.is_empty())
+                        .await?;
+                    (env, binding.route.clone())
+                };
+                let part = part.clone();
+                images.push(
+                    crate::runtime::blocking(move || gallery::part(&env, &route, &part)).await??,
+                );
+            }
+            result["pictures"][&picture.id] =
+                serde_json::to_value(gallery::compose(&self.store, &picture, images)?)?;
+            done += 1;
+        }
         ensure!(
             plan.pictures
                 .keys()
                 .all(|key| result["pictures"].get(key).is_some()),
             "回想图片未能完整准备。"
         );
-        self.retain_catalog_files(&result);
         job.phase(Phase::Verify, "目录准备完成", 1, 1, "");
         Ok(result)
     }
 
     async fn restore_catalog(&self, key: &str, job: &Progress) -> Result<Option<Value>> {
-        #[cfg(target_os = "emscripten")]
-        self.artifacts
-            .prepare_restore("native-catalog", key, &job.cancel)
-            .await?;
         let artifacts = self.artifacts.clone();
         let key = key.to_owned();
-        let root = self.runtime.clone();
         let cancel = job.cancel.clone();
-        let result = crate::runtime::blocking(move || {
-            artifacts.restore("native-catalog", &key, &root, &cancel)
-        })
-        .await??;
-        if let Some(value) = &result {
-            self.retain_catalog_files(value);
-        }
+        let result =
+            crate::runtime::blocking(move || artifacts.restore("native-catalog", &key, &cancel))
+                .await??;
         Ok(result)
     }
     async fn store_catalog(
@@ -620,22 +813,13 @@ impl Engine {
     ) -> Result<()> {
         let artifacts = self.artifacts.clone();
         let key = key.to_owned();
-        let root = self.runtime.clone();
         let cancel = job.cancel.clone();
         let metadata = value.clone();
-        let mut files = Vec::new();
-        artifacts::media_files(value, &mut files);
         crate::runtime::blocking(move || {
-            artifacts.store("native-catalog", &key, &root, &files, metadata, &cancel)?;
+            artifacts.store("native-catalog", &key, metadata, &cancel)?;
             artifacts.prune("native-catalog", keep)
         })
         .await??;
-        self.retain_catalog_files(value);
         Ok(())
-    }
-    fn retain_catalog_files(&self, value: &Value) {
-        let mut files = Vec::new();
-        artifacts::media_files(value, &mut files);
-        self.shared_files.lock().unwrap().extend(files);
     }
 }

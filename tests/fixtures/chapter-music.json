@@ -1,0 +1,288 @@
+{
+  "resourceVersion": "26-11-27-15-06-12-14016618",
+  "tracks": [
+    {
+      "id": "act3d0",
+      "name": "火蓝之心",
+      "state": "current",
+      "reason": "",
+      "options": [
+        {
+          "id": "default",
+          "name": "默认曲目 · D.D.D.",
+          "state": "current",
+          "reason": ""
+        },
+        {
+          "id": "event:sys.ON_ACTIVITY_LOADED.act3d0.camp_AliveUntilSunset",
+          "name": "日落即逝",
+          "state": "current",
+          "reason": ""
+        },
+        {
+          "id": "event:sys.ON_ACTIVITY_LOADED.act3d0.camp_Emperor",
+          "name": "大帝",
+          "state": "current",
+          "reason": ""
+        }
+      ],
+      "automatic": {
+        "kind": "default",
+        "description": "原版按艺人阵营选曲，当前使用默认曲目"
+      }
+    },
+    {
+      "id": "act27side",
+      "name": "火山旅梦",
+      "state": "current",
+      "reason": "",
+      "options": [
+        {
+          "id": "default",
+          "name": "默认曲目 · 日间曲",
+          "state": "current",
+          "reason": ""
+        },
+        {
+          "id": "event:sys.ON_ACTIVITY_LOADED.act27side.night",
+          "name": "夜间曲",
+          "state": "current",
+          "reason": ""
+        }
+      ],
+      "automatic": {
+        "kind": "clock",
+        "schedule": [
+          {
+            "startHour": 0,
+            "option": "event:sys.ON_ACTIVITY_LOADED.act27side.night"
+          },
+          {
+            "startHour": 6,
+            "option": "default"
+          },
+          {
+            "startHour": 18,
+            "option": "event:sys.ON_ACTIVITY_LOADED.act27side.night"
+          }
+        ],
+        "utcOffsetHours": 8,
+        "description": "按 UTC+8 时间自动切换昼夜曲目"
+      }
+    },
+    {
+      "id": "act44side",
+      "name": "墟",
+      "state": "current",
+      "reason": "",
+      "options": [
+        {
+          "id": "default",
+          "name": "默认曲目 · 背景曲目 2",
+          "state": "current",
+          "reason": ""
+        },
+        {
+          "id": "event:sys.ON_ACTIVITY_LOADED.act44side.theme2",
+          "name": "背景曲目 1",
+          "state": "lookup",
+          "reason": ""
+        }
+      ],
+      "automatic": {
+        "kind": "progress",
+        "entries": [
+          {
+            "id": "act44side_entry_01",
+            "option": "event:sys.ON_ACTIVITY_LOADED.act44side.theme2",
+            "stories": []
+          },
+          {
+            "id": "act44side_entry_02",
+            "option": "default",
+            "stories": ["activities/act44side/level_act44side_st03"]
+          }
+        ],
+        "random": true,
+        "description": "按对应关卡剧情的完整观看进度自动切换"
+      }
+    },
+    {
+      "id": "act45side",
+      "name": "无忧梦呓",
+      "state": "current",
+      "reason": "",
+      "options": [
+        {
+          "id": "default",
+          "name": "默认曲目 · 背景曲目 1",
+          "state": "current",
+          "reason": ""
+        },
+        {
+          "id": "music:music_act45side_0",
+          "name": "排练曲目（短版）",
+          "state": "current",
+          "reason": ""
+        },
+        {
+          "id": "music:music_act45side_1",
+          "name": "演出曲目（完整版）",
+          "state": "current",
+          "reason": ""
+        }
+      ],
+      "automatic": {
+        "kind": "default",
+        "description": "原版按活动舞台状态选曲，当前使用默认曲目"
+      }
+    },
+    {
+      "id": "act53side",
+      "name": "直到大地变成一颗酸橙",
+      "state": "current",
+      "reason": "",
+      "options": [
+        {
+          "id": "default",
+          "name": "默认曲目 · 背景曲目 1",
+          "state": "current",
+          "reason": ""
+        },
+        {
+          "id": "event:sys.ON_ACTIVITY_LOADED.act53side.theme2",
+          "name": "背景曲目 2",
+          "state": "lookup",
+          "reason": ""
+        }
+      ],
+      "automatic": {
+        "kind": "progress",
+        "entries": [
+          {
+            "id": "act53side_entry_kv1",
+            "option": "default",
+            "stories": []
+          },
+          {
+            "id": "act53side_entry_kv2",
+            "option": "event:sys.ON_ACTIVITY_LOADED.act53side.theme2",
+            "stories": ["activities/act53side/level_act53side_st03"]
+          }
+        ],
+        "random": false,
+        "description": "按对应关卡剧情的完整观看进度自动切换"
+      }
+    },
+    {
+      "id": "act55side",
+      "name": "时间啊，向前！",
+      "state": "current",
+      "reason": "",
+      "options": [
+        {
+          "id": "default",
+          "name": "默认曲目 · 背景曲目 1",
+          "state": "current",
+          "reason": ""
+        },
+        {
+          "id": "event:sys.ON_ACTIVITY_LOADED.act55side.theme2",
+          "name": "背景曲目 2",
+          "state": "current",
+          "reason": ""
+        }
+      ],
+      "automatic": {
+        "kind": "progress",
+        "entries": [
+          {
+            "id": "act55side_entry_kv1",
+            "option": "default",
+            "stories": []
+          },
+          {
+            "id": "act55side_entry_kv2",
+            "option": "event:sys.ON_ACTIVITY_LOADED.act55side.theme2",
+            "stories": ["activities/act55side/level_act55side_st04"]
+          }
+        ],
+        "random": false,
+        "description": "按对应关卡剧情的完整观看进度自动切换"
+      }
+    },
+    {
+      "id": "act10d5",
+      "name": "乌萨斯的孩子们",
+      "state": "current",
+      "reason": "",
+      "options": [
+        {
+          "id": "default",
+          "name": "默认曲目 · 阶段曲目 3",
+          "state": "current",
+          "reason": ""
+        },
+        {
+          "id": "event:sys.ON_ACTIVITY_LOADED.act10d5.0",
+          "name": "阶段曲目 1",
+          "state": "lookup",
+          "reason": ""
+        },
+        {
+          "id": "event:sys.ON_ACTIVITY_LOADED.act10d5.3",
+          "name": "阶段曲目 2",
+          "state": "lookup",
+          "reason": ""
+        }
+      ],
+      "automatic": {
+        "kind": "count",
+        "stories": [
+          "activities/act10d5/level_act10d5_st01",
+          "activities/act10d5/level_act10d5_st02",
+          "activities/act10d5/level_act10d5_st03",
+          "activities/act10d5/level_act10d5_st04",
+          "activities/act10d5/level_act10d5_st05",
+          "activities/act10d5/level_act10d5_st06",
+          "activities/act10d5/level_act10d5_st07"
+        ],
+        "schedule": [
+          {
+            "count": 0,
+            "option": "event:sys.ON_ACTIVITY_LOADED.act10d5.0"
+          },
+          {
+            "count": 1,
+            "option": "event:sys.ON_ACTIVITY_LOADED.act10d5.0"
+          },
+          {
+            "count": 2,
+            "option": "event:sys.ON_ACTIVITY_LOADED.act10d5.0"
+          },
+          {
+            "count": 3,
+            "option": "event:sys.ON_ACTIVITY_LOADED.act10d5.3"
+          },
+          {
+            "count": 4,
+            "option": "event:sys.ON_ACTIVITY_LOADED.act10d5.3"
+          },
+          {
+            "count": 5,
+            "option": "event:sys.ON_ACTIVITY_LOADED.act10d5.3"
+          },
+          {
+            "count": 6,
+            "option": "default"
+          },
+          {
+            "count": 7,
+            "option": "default"
+          }
+        ],
+        "description": "按本章已完整观看的剧情数量自动切换"
+      }
+    }
+  ]
+}

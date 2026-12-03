@@ -1,6 +1,6 @@
 import type { OperationStatus } from './resource-api';
 export type LoadingState = Pick<OperationStatus, 'phase' | 'message' | 'done' | 'total'> &
-  Partial<OperationStatus>;
+  Partial<OperationStatus> & { detail?: string };
 
 /** The backend owns planning/download/conversion; decoding finishes the graph. */
 export function loadingProgress(previous: number, state: LoadingState): number {

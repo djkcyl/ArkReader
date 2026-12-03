@@ -29,6 +29,7 @@ vec4 selectedRGBA(vec4 pixel,float channel){
 }
 void main(){
  vec4 c;vec4 shadedColor=color*particleTint;
+ if(kind==15.){c=texture(mainTex,uv*mainST.xy+mainST.zw)*shadedColor*2.;frag=vec4(c.rgb,clamp(c.a,0.,1.));return;}
  if(kind==14.){
   float mask=1.;
   if(grabMaskOptions.x>0.){
@@ -71,9 +72,9 @@ void main(){
  if(kind>8.5){c=texture(mainTex,uv*mainST.xy+mainST.zw)*(shadedColor+shadedColor);float a=clamp((texture(dissolveTex,uv*dissolveST.xy+dissolveST.zw).r-amount+border*(1.-evenRound(amount+.5)))/border,0.,1.);float b=clamp((texture(extraTex,extraUV0).r-amount2+border2*(1.-evenRound(amount2+.5)))/border2,0.,1.);c.a=clamp(c.a*a*b,0.,1.);frag=c;return;}
  if(kind>7.5){vec2 offset=texture(disturbTex,uv*disturbST.xy+disturbST.zw).rr*intensity;c=texture(mainTex,(uv+offset)*mainST.xy+mainST.zw)*shadedColor*originAlpha;frag=c+c;return;}
  if(kind>6.5){
-  c=texture(mainTex,mainUV0)*shadedColor;c.rgb*=2.;float a=c.a*opacity+c.a*opacity;
+  c=selectedRGBA(texture(mainTex,mainUV0),ramChannels.x)*shadedColor;c.rgb*=2.;float a=c.a*opacity+c.a*opacity;
   float threshold=dissolveIntensity+custom1.x,b=customEnabled>.5?clamp(border+custom1.y,0.,1.):border;
-  float d=clamp((texture(dissolveTex,dissolveUV0).r-threshold+b*(1.-evenRound(threshold+.5)))/b,0.,1.);
+  float d=clamp((selectedScalar(texture(dissolveTex,dissolveUV0),ramChannels.z)-threshold+b*(1.-evenRound(threshold+.5)))/b,0.,1.);
   c.a=clamp(useDissolveTex*(d*a-a)+a,0.,1.);if(premultiply<1.5)c.rgb=c.rgb*c.a*2.;frag=c;return;
  }
  if(kind>5.5){
@@ -116,7 +117,7 @@ in vec2 position;in vec2 texcoord;in vec4 vertexColor;in vec2 projectedGrabDirec
 out vec2 mainUV0,disturbUV0,dissolveUV0,extraUV0,weightUV0;
 uniform vec4 mainST,disturbST,dissolveST,extraST,weightST,custom0,custom1;
 uniform vec2 mainSpeed,disturbSpeed,dissolveSpeed;
-uniform float time,kind,uvRotation;uniform vec4 rotation0,rotation1,rotation2,rotation3;
+uniform float time,kind,uvRotation,repeatUVScroll;uniform vec4 rotation0,rotation1,rotation2,rotation3;
 vec2 rotateUV(vec2 value,vec4 matrix){vec2 p=value-.5;return p.x*matrix.xy+p.y*matrix.zw+.5;}
 uniform sampler2D vertexNoiseTex,vertexWeightTex;
 uniform vec4 vertexNoiseST,vertexWeightST;
@@ -131,10 +132,10 @@ void main(){uv=texcoord;particleTint=vertexColor;grabDirection=projectedGrabDire
  }
  vec2 mainBase=texcoord*mainST.xy+mainST.zw+custom0.xy,disturbBase=texcoord*disturbST.xy+disturbST.zw+custom1.zw,dissolveBase=texcoord*dissolveST.xy+dissolveST.zw+custom0.zw,extraBase=texcoord*extraST.xy+extraST.zw;
  if(uvRotation>.5&&((kind>.5&&kind<2.5)||(kind>6.5&&kind<7.5))){mainBase=rotateUV(mainBase,rotation0);dissolveBase=rotateUV(dissolveBase,rotation1);extraBase=rotateUV(extraBase,rotation2);disturbBase=rotateUV(disturbBase,rotation3);}
- mainUV0=mainBase+(kind==13.?fract(mainSpeed*time):kind>6.5?mainSpeed*time:kind<.5||kind>2.5?vec2(0.):fract(mainSpeed*time));
+ mainUV0=mainBase+(kind==13.||repeatUVScroll>.5?fract(mainSpeed*time):kind>6.5?mainSpeed*time:kind<.5||kind>2.5?vec2(0.):fract(mainSpeed*time));
  // Anchor uses _UVTween.zw in the fragment stage; its vertex program only applies texture ST.
  disturbUV0=kind==4.?texcoord*disturbST.xy+disturbST.zw:disturbBase+fract(disturbSpeed*time);
- dissolveUV0=dissolveBase+(kind==13.?fract(dissolveSpeed*time):kind>5.5&&kind<6.5?vec2(0.):kind>6.5?dissolveSpeed*time:fract(dissolveSpeed*time));
+ dissolveUV0=dissolveBase+(kind==13.||repeatUVScroll>.5?fract(dissolveSpeed*time):kind>5.5&&kind<6.5?vec2(0.):kind>6.5?dissolveSpeed*time:fract(dissolveSpeed*time));
  extraUV0=extraBase;
  weightUV0=texcoord*weightST.xy+weightST.zw;
 }`;
@@ -332,6 +333,7 @@ export class ParticleRenderer {
         'dissolve-static',
         'double-dissolve',
         'vertex-dissolve',
+        'rim-additive',
       ].includes(m.shader)
         ? '_TintColor'
         : '_MainColor'
@@ -342,6 +344,8 @@ export class ParticleRenderer {
     );
     for (const [name, value] of Object.entries({
       time,
+      repeatUVScroll:
+        m.shaderName === 'Torappu/Particles-L2D/Dissolve/Dissolve(CustomData)' ? 1 : 0,
       kind: {
         alpha: 0,
         ram: 1,
@@ -358,6 +362,7 @@ export class ParticleRenderer {
         'vertex-dissolve': 12,
         'ui-ram': 13,
         'directional-grab': 14,
+        'rim-additive': 15,
       }[m.shader],
       amount: m.shader === 'double-dissolve' ? (f._Amount_01 ?? 0) : (f._Amount ?? 0),
       border: m.shader === 'double-dissolve' ? (f._BorderWidth_01 ?? 1) : (f._BorderWidth ?? 1),

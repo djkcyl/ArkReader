@@ -1,4 +1,5 @@
 import { flowLineFragment as fragment } from '../player/ui-flow-line';
+import { loadImage, releaseRasterImage } from '../player/asset-load';
 export interface FlowMaterial {
   values: Record<string, number | number[]>;
   textures: Record<
@@ -105,21 +106,20 @@ export class NativeCatalogFlow {
     this.root = root;
     root.insertBefore(this.canvas, before);
   }
-  async load(materials: FlowMaterial[]): Promise<void> {
+  async load(materials: FlowMaterial[], signal?: AbortSignal): Promise<void> {
     for (const material of materials)
       for (const {
         image: { url },
         settings,
       } of Object.values(material.textures)) {
         if (this.textures.has(url)) continue;
-        const image = new Image();
-        image.src = url;
-        await image.decode();
+        const image = await loadImage(url, signal);
         const gl = this.gl,
           texture = gl.createTexture()!;
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+        releaseRasterImage(image);
         gl.texParameteri(
           gl.TEXTURE_2D,
           gl.TEXTURE_MIN_FILTER,

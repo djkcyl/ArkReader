@@ -29,6 +29,7 @@
   color: #ecf7f8;
 }
 #home-music-panel {
+  box-sizing: border-box;
   position: fixed;
   inset: 74px 20px auto auto;
   margin: 0;
@@ -126,6 +127,21 @@
   border-top: 1px solid #cedadd;
   padding-top: 6px;
   scrollbar-width: thin;
+}
+#home-music-scope {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+#home-music-rule {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #57636b;
+}
+.home-music-track:has(input:disabled) {
+  opacity: 0.55;
+  cursor: default;
 }
 @media (pointer: coarse) and (min-width: 601px) and (min-height: 501px) {
   body.desktop-app.mobile-app #home-music-panel {

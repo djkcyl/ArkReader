@@ -128,7 +128,7 @@ pub fn collect(scene: &mut Scene<'_>, source: &Source, store: &MediaStore) -> Re
         let family = SHADER_FAMILIES
             .iter()
             .find_map(|(name, family)| (*name == shader_name).then_some(*family))
-            .context("Unsupported particle shader")?;
+            .with_context(|| format!("Unsupported particle shader: {shader_name}"))?;
         let keywords = array(&row["m_ValidKeywords"])?;
         let allowed = match family {
             "directional-grab" => vec!["_CUSTOMDATA_ON"],
@@ -142,8 +142,8 @@ pub fn collect(scene: &mut Scene<'_>, source: &Source, store: &MediaStore) -> Re
             "Unsupported particle shader keyword"
         );
         let props = &row["m_SavedProperties"];
-        let floats = materials::map(&props["m_Floats"])?;
-        let colors = materials::map(&props["m_Colors"])?
+        let (floats, colors) = materials::properties(props, &parsed)?;
+        let colors = colors
             .into_iter()
             .map(|(key, value)| Ok((key, color(&value)?)))
             .collect::<Result<BTreeMap<_, _>>>()?;
@@ -225,7 +225,10 @@ pub fn collect(scene: &mut Scene<'_>, source: &Source, store: &MediaStore) -> Re
                 4
             };
             ensure!(
-                if family == "ram" {
+                if family == "ram"
+                    || (family == "dissolve-custom"
+                        && matches!(key, "_MainTexChannel" | "_DissolvTexChannel"))
+                {
                     (0..maximum).any(|v| f(key, 0.0) == v as f64)
                 } else {
                     f(key, 0.0) == 0.0

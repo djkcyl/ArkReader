@@ -69,6 +69,7 @@ import {
   meshPivotOffset,
   stretchedVertices,
   EFFECT_WORLD_Z,
+  particleRim,
   SCENE_CAMERA_Z,
   uiFacingOffset,
 } from './particle-geometry.ts';
@@ -136,6 +137,8 @@ import { particleFrustumVisible, storyParticlePlanes } from './particle-frustum.
 import { particleChildSchedule } from './particle-child-schedule.ts';
 import { sampleGradient, type ParticleProfile, type ParticleMaterial } from './particles.ts';
 export const NATIVE_PARTICLE_EFFECTS = [
+  'avg_036_roar_01',
+  'avg_common_cozy_01',
   'avg_077_flower',
   'avg_077_butterfly',
   'avg_nearl_trail',
@@ -322,6 +325,7 @@ interface Transform {
 }
 interface ParticleMesh {
   positions: V[];
+  normals?: V[];
   uv: V[];
   triangles: number[][];
   colors?: V[];
@@ -386,6 +390,12 @@ export interface StandaloneTrail {
   parameters: any;
 }
 export interface NativeParticleProfile {
+  blurVolumes?: {
+    target: string;
+    initialWeight: number;
+    priority: number;
+    settings: Record<string, { overrideState: boolean | number; value: number | boolean }>;
+  }[];
   standaloneTrails?: StandaloneTrail[];
   imageBindings?: string[];
   sortingMode?: 'additive';
@@ -627,6 +637,18 @@ export class NativeParticles {
   private uv: UVTweener;
   private uvRotation: UVRotator;
   private animator: MaterialAnimator | null = null;
+  blurVolumes() {
+    return (this.profile.blurVolumes ?? []).map((volume) => ({
+      ...volume,
+      weight:
+        this.animator?.active(volume.target) === false
+          ? 0
+          : Math.max(
+              0,
+              Math.min(1, this.animator?.volumeWeight(volume.target) ?? volume.initialWeight),
+            ),
+    }));
+  }
   private motion: EffectMotionOptions;
   private restartSeeds: ParticleSeedSource;
   private readonly activateRoot: boolean;
@@ -2426,6 +2448,7 @@ export class NativeParticles {
             m.RotationModule.enabled && m.RotationModule.separateAxes ? rotation : null;
         angle = angle + rotation[2];
         const vertices: number[] = [],
+          rims: number[] = [],
           meshUV: number[] = [];
         const mesh = n.meshVariants?.[particleMeshIndex(p.seed, n.meshVariants.length)] ?? n.mesh;
         if (mesh) {
@@ -2468,6 +2491,24 @@ export class NativeParticles {
                   : offset;
               vertices.push((center[0] + delta[0]) * 100, (center[1] + delta[1]) * 100);
               meshUV.push(...mesh.uv[index].slice(0, 2));
+              if (mainMaterial?.shader === 'rim-additive') {
+                if (!mesh.normals) throw new Error('边缘发光网格缺少法线');
+                const inverseSize = size.map((v) => (Math.abs(v) > 1e-12 ? 1 / v : 0));
+                const normal =
+                  n.renderer.m_RenderAlignment === 4
+                    ? velocityMeshOffset(mesh.normals[index], inverseSize, rotation, velocity)
+                    : meshVertexOffset(mesh.normals[index], inverseSize, rotation);
+                rims.push(
+                  particleRim(
+                    center.map((v, i) => v + delta[i]),
+                    n.renderer.m_RenderAlignment === 2
+                      ? this.renderLocalVector(s, normal, root)
+                      : normal,
+                    mainMaterial.floats._RimPower ?? 3,
+                    camera,
+                  ),
+                );
+              }
             }
         } else if (n.renderer.m_RenderMode === 1) {
           const scale = particleScale(n),
@@ -2566,11 +2607,16 @@ export class NativeParticles {
         }
         const color = this.particleColor(s, p),
           custom = particleCustomStreams(this.particleCustom(s, p), n.renderer);
-        const colors = mesh?.colors
+        let colors = mesh?.colors
           ? mesh.triangles.flatMap((tri) =>
               tri.flatMap((index) => multiplyTrailColor(color, mesh.colors![index])),
             )
           : undefined;
+        if (rims.length)
+          colors = rims.flatMap((rim, i) => {
+            const source = colors?.slice(i * 4, i * 4 + 4) ?? color;
+            return [source[0] * rim, source[1] * rim, source[2] * rim, rim];
+          });
         out.push({
           rendererKey: n.rendererKey,
           vertices,

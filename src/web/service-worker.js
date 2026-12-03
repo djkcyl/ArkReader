@@ -49,7 +49,10 @@ async function resource(event) {
       : await event.request.text();
   return new Promise((resolve) => {
     const channel = new MessageChannel();
+    let controller;
+    let finished = false;
     const timer = setTimeout(() => {
+      channel.port1.postMessage({ type: 'cancel' });
       channel.port1.close();
       resolve(
         new Response(JSON.stringify({ detail: '资源处理超时，请重试。' }), {
@@ -59,6 +62,37 @@ async function resource(event) {
       );
     }, 300000);
     channel.port1.onmessage = ({ data }) => {
+      if (data.type === 'begin') {
+        clearTimeout(timer);
+        const stream = new ReadableStream(
+          {
+            start(value) {
+              controller = value;
+            },
+            pull() {
+              if (!finished) channel.port1.postMessage({ type: 'pull' });
+            },
+            cancel() {
+              finished = true;
+              channel.port1.postMessage({ type: 'cancel' });
+              channel.port1.close();
+            },
+          },
+          { highWaterMark: 1 },
+        );
+        resolve(new Response(stream, { status: data.status, headers: data.headers }));
+        return;
+      }
+      if (data.type === 'chunk') {
+        if (!finished) controller.enqueue(data.body);
+        return;
+      }
+      if (data.type === 'end') {
+        finished = true;
+        data.error ? controller.error(Error(data.error)) : controller.close();
+        channel.port1.close();
+        return;
+      }
       clearTimeout(timer);
       channel.port1.close();
       resolve(

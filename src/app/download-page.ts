@@ -1,6 +1,10 @@
 import content from './download-content.html?raw';
 import './download-page.css';
-import { clientDownloads, type ClientDownloadState } from './client-download';
+import {
+  clientDownloads,
+  supportsManagedClientDownloads,
+  type ClientDownloadState,
+} from './client-download';
 import externalArrow from './external-arrow.svg?raw';
 
 function downloadBytes(value: number): string {
@@ -37,11 +41,8 @@ export function prioritizeDownloads(root: HTMLElement): void {
 
 export class DownloadPage {
   readonly root = document.createElement('section');
-  private unsubscribe: () => void;
-  private ready: boolean;
-  private render: (state: ClientDownloadState) => void;
-  constructor(ready = true) {
-    this.ready = ready;
+  private unsubscribe: () => void = () => {};
+  constructor() {
     this.root.id = 'desktop-downloads';
     this.root.className = 'desktop-page downloads';
     this.root.hidden = true;
@@ -49,6 +50,12 @@ export class DownloadPage {
       .replaceAll('%APP_VERSION%', __APP_VERSION__)
       .replaceAll('%EXTERNAL_ARROW%', externalArrow);
     prioritizeDownloads(this.root);
+    this.root.querySelector<HTMLAnchorElement>('#ios-notice a')!.onclick = (event) => {
+      event.preventDefault();
+      document.dispatchEvent(new Event('arkreader-show-library'));
+    };
+    // The original release links remain usable without Web Crypto or streaming.
+    if (!supportsManagedClientDownloads()) return;
     const transfer = document.createElement('section');
     transfer.className = 'client-download-transfer';
     transfer.setAttribute('aria-label', '客户端下载进度');
@@ -68,7 +75,7 @@ export class DownloadPage {
       button.append(...link.childNodes);
       link.replaceWith(button);
       button.onclick = () => {
-        if (this.ready && !clientDownloads.busy) void clientDownloads.start(id);
+        if (!clientDownloads.busy) void clientDownloads.start(id);
         transfer.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       };
     }
@@ -113,27 +120,18 @@ export class DownloadPage {
           `https://github.com/djkcyl/ArkReader/releases/tag/v${state.version}`;
       }
       for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-package]'))
-        button.disabled = !this.ready || clientDownloads.busy;
+        button.disabled = clientDownloads.busy;
     };
-    this.render = update;
     this.unsubscribe = clientDownloads.subscribe(update);
-    this.root.querySelector<HTMLAnchorElement>('#ios-notice a')!.onclick = (event) => {
-      event.preventDefault();
-      document.dispatchEvent(new Event('arkreader-show-library'));
-    };
   }
   dispose(): void {
     this.unsubscribe();
-  }
-  setReady(ready: boolean): void {
-    this.ready = ready;
-    this.render(clientDownloads.state);
   }
 }
 
 let startupPage: DownloadPage | undefined;
 export function startupDownloads(): DownloadPage {
-  return (startupPage ??= new DownloadPage(false));
+  return (startupPage ??= new DownloadPage());
 }
 export function adoptStartupDownloads(): DownloadPage | undefined {
   const page = startupPage;

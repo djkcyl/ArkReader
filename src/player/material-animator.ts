@@ -26,6 +26,7 @@ export interface MaterialBinding {
     | 'trailProperty'
     | 'particleProperty'
     | 'particleSpeed'
+    | 'volumeWeight'
     | 'gameObjectActive';
 }
 export interface MaterialClip {
@@ -44,6 +45,7 @@ export interface MaterialAnimation {
   defaultState: number;
   particleDefaults?: Record<string, Record<string, number>>;
   particleSpeedDefaults?: Record<string, number>;
+  volumeWeightDefaults?: Record<string, number>;
   rootPositionTarget?: string | null;
   defaultBools?: Record<string, boolean>;
   scaleDefaults?: Record<
@@ -189,6 +191,11 @@ export class MaterialAnimator {
           if (b.kind === 'particleSpeed') {
             this.bindings.set(id, b);
             this.defaults.set(id, definition.particleSpeedDefaults![b.renderer]);
+            continue;
+          }
+          if (b.kind === 'volumeWeight') {
+            this.bindings.set(id, b);
+            this.defaults.set(id, definition.volumeWeightDefaults![b.renderer]);
             continue;
           }
           if (b.kind === 'transformEuler') {
@@ -360,6 +367,7 @@ export class MaterialAnimator {
       b.kind !== 'trailProperty' &&
       b.kind !== 'particleProperty' &&
       b.kind !== 'particleSpeed' &&
+      b.kind !== 'volumeWeight' &&
       b.kind !== 'transformPosition' &&
       b.kind !== 'transformScale' &&
       b.kind !== 'transformEuler' &&
@@ -445,6 +453,9 @@ export class MaterialAnimator {
   }
   trailProperty(id: string, path: string): number | undefined {
     return this.values.get(id + ':trailProperty:' + path + ':0');
+  }
+  volumeWeight(id: string): number | undefined {
+    return this.values.get(id + ':volumeWeight:weight:0');
   }
   particleProperties(id: string): [string, number][] {
     return Object.keys(this.definition.particleDefaults?.[id] ?? {}).map((path) => [

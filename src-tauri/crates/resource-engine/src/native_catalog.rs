@@ -97,6 +97,7 @@ impl crate::engine::Engine {
                     Self::table(&version.index, &version.source, "activity_table").await?;
                 let base = version.base.clone();
                 let index = version.index.clone();
+                let archives = version.archives.clone();
                 crate::runtime::blocking(move || {
                     let mut catalog = parse(&stage, &activity, &base.metadata.review)?;
                     for review in catalog.reviews.values_mut() {
@@ -122,7 +123,21 @@ impl crate::engine::Engine {
                                 })
                                 .collect::<Vec<_>>();
                             ensure!(matches.len() <= 1, "Review sprite name is ambiguous: {key}");
-                            *image = matches.first().map(|key| (*key).clone());
+                            let recovered = archives
+                                .as_ref()
+                                .map(|a| {
+                                    a.cached(&crate::archives::Lookup::Suffix {
+                                        prefix: "arts/ui/storyreview/".into(),
+                                        suffix: format!("/{name}"),
+                                    })
+                                })
+                                .transpose()?
+                                .flatten()
+                                .is_some();
+                            *image = matches
+                                .first()
+                                .map(|key| (*key).clone())
+                                .or_else(|| recovered.then(|| key.clone()));
                         }
                     }
                     Ok::<_, anyhow::Error>(std::sync::Arc::new(catalog))

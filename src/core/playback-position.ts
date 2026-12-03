@@ -1,3 +1,7 @@
+import { parseScript } from './parser';
+import type { Command } from './scheduler';
+import { textVariablePattern } from './text-variables';
+
 export type PlaybackAction =
   | { step: number; kind: 'choice'; index: number }
   | { step: number; kind: 'skip' }
@@ -11,12 +15,7 @@ export interface PlaybackPosition {
   actions: PlaybackAction[];
   seen: [number, number][];
 }
-/** Content identity, not a game-version constant. Includes script substitutions. */
-export function scriptIdentity(script: string, variables: Record<string, unknown>): string {
-  const text =
-    script +
-    '\n' +
-    JSON.stringify(Object.entries(variables).sort(([a], [b]) => a.localeCompare(b)));
+function hashIdentity(text: string): string {
   let a = 2166136261,
     b = 5381;
   for (let i = 0; i < text.length; i++) {
@@ -24,6 +23,54 @@ export function scriptIdentity(script: string, variables: Record<string, unknown
     b = Math.imul(b, 33) ^ text.charCodeAt(i);
   }
   return `${text.length}:${a >>> 0}:${b >>> 0}`;
+}
+/** Only executable commands and their substitutions affect a bookmark. The
+ * global table also contains other chapters' assets; updates to those are unrelated. */
+export function scriptIdentity(
+  script: string,
+  variables: Record<string, unknown>,
+  commands: Command[] = parseScript(script, variables),
+): string {
+  const textKeys = new Set<string>();
+  const content = commands.map(({ name, text, params }) => {
+    for (const value of [text, ...Object.values(params)]) {
+      if (typeof value !== 'string') continue;
+      for (const match of value.matchAll(textVariablePattern)) {
+        const key = match[1].toLowerCase();
+        if (key !== 'nickname') textKeys.add(key);
+      }
+    }
+    return [name, text, Object.entries(params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))];
+  });
+  const substitutions = [...textKeys]
+    .sort()
+    .map((key) => [key, Object.hasOwn(variables, key) ? (variables[key] ?? null) : null]);
+  return 'v2:' + hashIdentity(JSON.stringify([content, substitutions]));
+}
+
+/** Existing bookmarks can be verified with the former full-table identity when
+ * that table is still available. A mismatch alone cannot prove the story changed. */
+export function matchesScriptIdentity(
+  saved: string,
+  script: string,
+  variables: Record<string, unknown>,
+  current = scriptIdentity(script, variables),
+): boolean {
+  if (saved.startsWith('v2:')) return saved === current;
+  return (
+    saved ===
+    hashIdentity(
+      script +
+        '\n' +
+        JSON.stringify(Object.entries(variables).sort(([a], [b]) => a.localeCompare(b))),
+    )
+  );
+}
+
+export function positionMismatchNotice(saved: string): string {
+  return saved.startsWith('v2:')
+    ? '这段剧情的脚本或引用内容已变化，已从头播放；阅读记录已保留。'
+    : '无法核对上次保存的位置，已从头播放；阅读记录已保留。';
 }
 export function parsePosition(value: unknown): PlaybackPosition | undefined {
   if (!value || typeof value !== 'object') return;

@@ -61,6 +61,7 @@ export async function resourceRequest<T>(
   }
   const response = await fetch(url, {
     signal,
+    keepalive: url === '/api/resources/release' || url.endsWith('/cancel'),
     ...(body === undefined
       ? {}
       : {
@@ -90,6 +91,39 @@ export function waitForPoll(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 const preparationLanes = [Promise.resolve(), Promise.resolve()];
+const liveLeases = new Map<string, () => void>();
+const liveOperations = new Map<string, () => void>();
+export function trackResourceOperation(id: string, cancel: () => void) {
+  liveOperations.set(id, cancel);
+  return () => liveOperations.delete(id);
+}
+export function retainPreparedResources(
+  value: unknown,
+  signal: AbortSignal,
+  leaseSignal: AbortSignal = signal,
+): void {
+  const lease = (value as { _resourceLease?: string } | undefined)?._resourceLease;
+  if (!lease) return;
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    liveLeases.delete(lease);
+    leaseSignal.removeEventListener('abort', release);
+    void resourceRequest('/api/resources/release', { id: lease }).catch(() => {});
+  };
+  liveLeases.set(lease, release);
+  if (signal.aborted || leaseSignal.aborted) release();
+  else leaseSignal.addEventListener('abort', release, { once: true });
+}
+export function releasePreparedResources(value: unknown): void {
+  const lease = (value as { _resourceLease?: string } | undefined)?._resourceLease;
+  if (lease) liveLeases.get(lease)?.();
+}
+window.addEventListener('pagehide', () => {
+  for (const cancel of liveOperations.values()) cancel();
+  for (const release of [...liveLeases.values()]) release();
+});
 
 /** Keep foreground preparation ordered, including cancellation of the previous job. */
 export function prepareRemoteOperation<T>(
@@ -98,9 +132,12 @@ export function prepareRemoteOperation<T>(
   signal: AbortSignal,
   progress?: (state: OperationStatus<T>) => void,
   background = false,
+  leaseSignal: AbortSignal = signal,
 ): Promise<T> {
   const lane = background ? 1 : 0;
-  const task = preparationLanes[lane].then(() => runPreparation<T>(url, body, signal, progress));
+  const task = preparationLanes[lane].then(() =>
+    runPreparation<T>(url, body, signal, progress, leaseSignal),
+  );
   preparationLanes[lane] = task.then(
     () => {},
     () => {},
@@ -113,6 +150,7 @@ async function runPreparation<T>(
   body: unknown,
   signal: AbortSignal,
   progress?: (state: OperationStatus<T>) => void,
+  leaseSignal: AbortSignal = signal,
 ): Promise<T> {
   signal.throwIfAborted();
   // Obtain the ID even if the user leaves during this request, so that the
@@ -121,6 +159,7 @@ async function runPreparation<T>(
   const cancel = () => {
     void resourceRequest(`/api/operations/${operation.id}/cancel`, {}).catch(() => {});
   };
+  liveOperations.set(operation.id, cancel);
   signal.addEventListener('abort', cancel, { once: true });
   try {
     if (signal.aborted) {
@@ -130,6 +169,7 @@ async function runPreparation<T>(
       const state = await resourceRequest<OperationStatus<T>>(`/api/operations/${operation.id}`);
       if (!signal.aborted) progress?.(state);
       if (!state.running) {
+        retainPreparedResources(state.result, signal, leaseSignal);
         signal.throwIfAborted();
         if (state.state === 'completed' && state.result !== undefined) return state.result;
         if (state.compatibility) throw new ScriptCompatibilityError(state.compatibility);
@@ -138,7 +178,11 @@ async function runPreparation<T>(
       }
       await new Promise((resolve) => setTimeout(resolve, 120));
     }
+  } catch (error) {
+    cancel();
+    throw error;
   } finally {
+    liveOperations.delete(operation.id);
     signal.removeEventListener('abort', cancel);
   }
 }

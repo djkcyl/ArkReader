@@ -46,6 +46,18 @@ mergeInto(LibraryManager.library, {
   ark_ready: function () {
     Module['arkReady']();
   },
+  ark_stream_begin: function (id, status, headers, length) {
+    Module['arkStreamBegin'](id, status, JSON.parse(UTF8ToString(headers >>> 0, length)));
+  },
+  ark_stream_ready: function (id) {
+    return Module['arkStreamReady'](id);
+  },
+  ark_stream_chunk: function (id, body, length) {
+    Module['arkStreamChunk'](id, HEAPU8.slice(body >>> 0, (body >>> 0) + length));
+  },
+  ark_stream_end: function (id, error, length) {
+    Module['arkStreamEnd'](id, length ? UTF8ToString(error >>> 0, length) : null);
+  },
   ark_reply: function (id, status, headers, headersLength, body, bodyLength) {
     body >>>= 0;
     Module['arkReply'](

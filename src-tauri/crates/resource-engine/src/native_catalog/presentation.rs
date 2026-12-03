@@ -241,10 +241,7 @@ impl Graphics<'_> {
                         mask.dimensions() == pixels.dimensions(),
                         "UI atlas alpha dimensions changed"
                     );
-                    let alpha_only = mask.pixels().all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0);
-                    for (p, a) in pixels.pixels_mut().zip(mask.pixels()) {
-                        p[3] = if alpha_only { a[3] } else { a[0] };
-                    }
+                    pixels = pixels.with_atlas_alpha(&mask)?;
                 }
                 textures.insert(
                     slot["index"].as_i64().context("Atlas index missing")?,
@@ -268,10 +265,9 @@ impl Graphics<'_> {
                     x + w <= image.width() && y + h <= image.height(),
                     "Atlas sprite outside image"
                 );
-                let mut pixels =
-                    image::imageops::crop_imm(image, x, image.height() - y - h, w, h).to_image();
+                let mut pixels = image.crop(x, image.height() - y - h, w, h)?;
                 if sprite["rotate"].as_i64() == Some(1) {
-                    pixels = image::imageops::rotate270(&pixels);
+                    pixels = pixels.rotate270()?;
                 }
                 let (w, h) = pixels.dimensions();
                 let value = json!({"image":self.store.image(&pixels)?,"sprite":{"rect":{"width":w,"height":h},"textureRect":{"width":w,"height":h},"textureRectOffset":{"x":0,"y":0},"pivot":{"x":0.5,"y":0.5}},"name":sprite["name"]});

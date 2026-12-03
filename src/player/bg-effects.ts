@@ -9,6 +9,10 @@ import {
 } from '../core/animation-curve.ts';
 export const MOHU_EFFECTS = ['avg_mohu_zhengyan_01', 'avg_mohu_biyan_01', 'avg_mohu_zhuanchang_01'];
 export const FOREGROUND_EFFECTS = [
+  'avg_080_kirashow',
+  'avg_080_glassbroken',
+  'avg_080_resurrection',
+  'avg_080_dream',
   'avg_077_aigis_02',
   'avg_077_fuuka_01',
   'avg_064_slashscreen_01',
@@ -385,7 +389,28 @@ export class BackgroundEffects {
     }
   }
   get cameraCount() {
-    return this.instances.filter((e) => e.profile.kind === 'mohu-volume-v1').length;
+    return this.blurVolumes().length;
+  }
+  private blurVolumes() {
+    return this.instances.flatMap((e) => {
+      if (e.profile.kind === 'mohu-volume-v1')
+        return [
+          {
+            priority: e.profile.priority,
+            settings: e.profile.settings,
+            weight: e.weight,
+            order: e.order,
+          },
+        ];
+      if (e.particles instanceof NativeParticles)
+        return e.particles.blurVolumes().map((v) => ({
+          priority: v.priority,
+          settings: v.settings,
+          weight: v.weight,
+          order: e.order,
+        }));
+      return [];
+    });
   }
   parameters(): BlurParameters {
     const values: Record<string, number | boolean> = {
@@ -395,13 +420,11 @@ export class BackgroundEffects {
       resMode: 0,
       quality: 1,
     };
-    for (const e of [...this.instances].sort(
-      (a, b) =>
-        (a.profile.kind === 'mohu-volume-v1' ? a.profile.priority : 0) -
-          (b.profile.kind === 'mohu-volume-v1' ? b.profile.priority : 0) || a.order - b.order,
+    for (const e of this.blurVolumes().sort(
+      (a, b) => a.priority - b.priority || a.order - b.order,
     )) {
-      if (e.weight <= 0 || e.profile.kind !== 'mohu-volume-v1') continue;
-      for (const [key, p] of Object.entries(e.profile.settings))
+      if (e.weight <= 0) continue;
+      for (const [key, p] of Object.entries(e.settings))
         if (p.overrideState) {
           if (key === 'blurDegree' || key === 'blurSpread')
             values[key] = Number(values[key]) + (Number(p.value) - Number(values[key])) * e.weight;
