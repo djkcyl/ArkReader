@@ -134,10 +134,13 @@ export class StoryVideo implements VideoPort {
   }
   private resume(el: HTMLVideoElement) {
     const revision = this.revision;
-    if (this.preloadLocalFile && !this.preloaded) {
+    if (this.preloadLocalFile && !this.preloaded && new URL(el.src).pathname.endsWith('.mp4')) {
       // WebKitGTK can retain its buffering pause when a loopback download
       // finishes during a PLAYING/PAUSED transition. These movies already
       // exist locally: finish buffering before the first play request.
+      // Source-backed WebM views must start streaming immediately; waiting
+      // for their full buffer instead leaves WebKitGTK's video-only pipeline
+      // stalled during its PAUSED -> PLAYING transition.
       if (this.preloadTimer !== undefined) return;
       const ready = () => {
         if (revision !== this.revision || this.frame !== el || this.paused) return;
