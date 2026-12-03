@@ -113,19 +113,45 @@ void (async () => {
         canvas.width = 128;
         canvas.height = 72;
         const pixels = canvas.getContext('2d');
-        let visible = 0;
-        await until(
-          () => {
-            pixels.drawImage(video, 0, 0, 128, 72);
-            const rgba = pixels.getImageData(0, 0, 128, 72).data;
-            visible = 0;
-            for (let i = 0; i < rgba.length; i += 4)
-              if (Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) > 20) visible++;
-            return error || visible > 50;
-          },
-          'Decoded movie picture is empty',
-          10000,
-        );
+        let visible = 0,
+          decodedFrames;
+        try {
+          await until(
+            () => {
+              pixels.drawImage(video, 0, 0, 128, 72);
+              const rgba = pixels.getImageData(0, 0, 128, 72).data;
+              visible = 0;
+              for (let i = 0; i < rgba.length; i += 4)
+                if (Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) > 20) visible++;
+              return error || visible > 50;
+            },
+            'Decoded movie picture is empty',
+            10000,
+          );
+        } catch (failure) {
+          // Older Cocoa WebM players taint Canvas despite approved CORS:
+          // https://github.com/WebKit/WebKit/commit/81d69724b4b62e74af261ba14614f097e97c34cd
+          if (
+            failure.name !== 'SecurityError' ||
+            !navigator.userAgent.includes('Macintosh') ||
+            !video.currentSrc.endsWith('.webm')
+          )
+            throw failure;
+          const response = await fetch(video.currentSrc, { headers: { Range: 'bytes=0-31' } });
+          check(response.status === 206, 'Movie CORS range response failed');
+          check((await response.arrayBuffer()).byteLength === 32, 'Movie range size mismatch');
+          const before = video.getVideoPlaybackQuality().totalVideoFrames;
+          await until(
+            () => {
+              pixels.drawImage(video, 0, 0, 128, 72);
+              return video.getVideoPlaybackQuality().totalVideoFrames > before + 2;
+            },
+            'Decoded movie frames stopped',
+            10000,
+          );
+          decodedFrames = video.getVideoPlaybackQuality().totalVideoFrames - before;
+          visible = null;
+        }
         check(!error, error);
         results.push({
           id,
@@ -137,6 +163,7 @@ void (async () => {
           seek: position,
           audioRms: peak,
           pixels: visible,
+          decodedFrames,
         });
       } catch (error) {
         await invoke('app_frontend_log', {
