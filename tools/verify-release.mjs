@@ -31,6 +31,15 @@ try {
     WEBVIEW2_USER_DATA_FOLDER: path.join(directory, 'webview'),
     APPIMAGE_EXTRACT_AND_RUN: '1',
   };
+  // Native media checks start from a configured, empty library. The Web
+  // smoke check exercises the first-run setup form through its real button.
+  if (!process.env.ARKREADER_VERIFY_LIBRARY) {
+    await fs.mkdir(env.ARKREADER_DATA, { recursive: true });
+    await fs.writeFile(
+      path.join(env.ARKREADER_DATA, 'initial-setup.json'),
+      JSON.stringify({ format: 1 }) + '\n',
+    );
+  }
   delete env.ARKREADER_FFMPEG;
   const child = spawn(native, [], {
     cwd: directory,

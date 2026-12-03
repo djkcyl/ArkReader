@@ -314,6 +314,7 @@ try {
   );
   await context.route(/https:\/\/(?!torappu\.prts\.wiki\/)/, (route) => route.abort());
   await page.goto(`http://127.0.0.1:${server.address().port}${prefix}`, { waitUntil: 'commit' });
+  await page.locator('#setup-start').click({ timeout: 120000 });
   await ready();
   console.log('Browser initialization completed.');
   assert.equal((await api('/api/status')).resourceSource, 'prts');
