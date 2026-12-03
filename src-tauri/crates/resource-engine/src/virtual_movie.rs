@@ -278,10 +278,12 @@ pub fn webm(ivf: &Region, cancel: &CancellationToken) -> Result<Region> {
     let cue_pos = (seek_size + info.len() + tracks.len()) as u64;
     let cue_size = make_cues(0)?.len() as u64;
     let cues = make_cues(cue_pos + cue_size)?;
+    // GStreamer follows SeekHead entries immediately in pull mode. Publish
+    // track metadata first so it can attach cue entries to their video track.
     let mut body = vec![
-        Region::from_bytes(seek(cue_pos)?),
         Region::from_bytes(info),
         Region::from_bytes(tracks),
+        Region::from_bytes(seek(cue_pos)?),
         Region::from_bytes(cues),
     ];
     body.extend(clusters);
