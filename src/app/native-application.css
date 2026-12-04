@@ -448,15 +448,19 @@ body.app-native-ui .faction-level h3 {
   color: #6a767f;
   font-size: 12px;
 }
-body.app-native-ui :is(#home-music-panel, #story-cache-view) progress {
+body.app-native-ui :is(#home-music-panel, #story-cache-view, .story-search-results) progress {
   border-radius: 0;
   accent-color: #00abe3;
 }
-body.app-native-ui :is(#home-music-panel, #story-cache-view) progress::-webkit-progress-bar {
+body.app-native-ui
+  :is(#home-music-panel, #story-cache-view, .story-search-results)
+  progress::-webkit-progress-bar {
   border-radius: 0;
   background: #b6bfc3;
 }
-body.app-native-ui :is(#home-music-panel, #story-cache-view) progress::-webkit-progress-value {
+body.app-native-ui
+  :is(#home-music-panel, #story-cache-view, .story-search-results)
+  progress::-webkit-progress-value {
   border-radius: 0;
   background: #00abe3;
 }

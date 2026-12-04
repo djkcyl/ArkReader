@@ -57,6 +57,14 @@
   text-align: right;
   color: #526873;
 }
+.mobile-app .search-range-row {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.mobile-app .search-range-label {
+  padding: 0 3px;
+  text-align: left;
+}
 .search-range-note {
   margin: 0;
   font-size: 12px;
@@ -93,9 +101,39 @@
   color: #f4f7f8;
 }
 .search-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
   color: #334b57;
   font-size: 12px;
   margin: 0;
+}
+.search-index-progress {
+  white-space: nowrap;
+}
+.search-index-bar {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 0 0 8px;
+  border: 0;
+  border-radius: 0;
+  appearance: none;
+  accent-color: #00abe3;
+  background: #b6bfc3;
+}
+.search-index-bar[hidden] {
+  display: none;
+}
+.search-index-bar::-webkit-progress-bar {
+  background: #b6bfc3;
+}
+.search-index-bar::-webkit-progress-value {
+  background: #00abe3;
+}
+.search-index-bar::-moz-progress-bar {
+  background: #00abe3;
 }
 .search-note {
   color: #5a6a73;
@@ -245,6 +283,14 @@
   flex-basis: 100%;
 }
 @container (max-width: 740px) {
+  .search-range-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .search-range-label {
+    padding: 0 3px;
+    text-align: left;
+  }
   .search-hit-heading {
     grid-template-columns: minmax(0, 1fr);
   }

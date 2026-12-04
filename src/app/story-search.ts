@@ -66,9 +66,15 @@ export class StorySearchView {
   private pages = node('div', '', 'search-pages');
   private feedback = node('div');
   private cards = new Map<string, { signature: string; node: HTMLElement }>();
+  private indexProgress = '';
+  private indexBar = node('progress', '', 'search-index-bar');
   private cancel = button('暂停搜索', () => {
     this.stop();
-    this.status.textContent = '正文搜索已暂停，已准备的索引会保留。';
+    this.status.textContent = ['正文搜索已暂停', this.indexProgress].filter(Boolean).join(' · ');
+    this.indexBar.setAttribute(
+      'aria-valuetext',
+      this.indexProgress ? `已暂停，${this.indexProgress}` : '已暂停',
+    );
     this.feedback.replaceChildren(button('继续搜索', () => void this.run()));
   });
   constructor(
@@ -114,7 +120,19 @@ export class StorySearchView {
       ),
     );
     info.append(this.status, help);
-    this.root.append(this.controls, info, this.range.root, this.feedback, this.list, this.pages);
+    this.indexBar.max = 100;
+    this.indexBar.value = 0;
+    this.indexBar.hidden = true;
+    this.indexBar.setAttribute('aria-label', '全文索引进度');
+    this.root.append(
+      this.controls,
+      info,
+      this.indexBar,
+      this.range.root,
+      this.feedback,
+      this.list,
+      this.pages,
+    );
     document.addEventListener('arkreader-application-page', (event) => {
       if ((event as CustomEvent).detail.page !== 'library') this.pause();
     });
@@ -163,6 +181,10 @@ export class StorySearchView {
     this.stop();
     this.range.invalidate();
     this.key = '';
+    this.indexProgress = '';
+    this.indexBar.value = 0;
+    this.indexBar.hidden = true;
+    this.indexBar.removeAttribute('aria-valuetext');
     this.cards.clear();
     this.list.replaceChildren();
     this.pages.replaceChildren();
@@ -365,6 +387,7 @@ export class StorySearchView {
   }
   private async run(retry = false) {
     this.stop(false);
+    this.indexBar.hidden = this.scope === 'title';
     const request = new AbortController();
     this.request = request;
     this.feedback.replaceChildren();
@@ -407,9 +430,21 @@ export class StorySearchView {
       }
       this.paint(result.groups);
       this.pagination(result.storyTotal);
-      this.status.textContent = result.complete
+      const percent = result.catalogTotal
+        ? Math.min(100, Math.floor((result.indexedTotal * 1000) / result.catalogTotal) / 10)
+        : 0;
+      this.indexProgress = `已索引 ${result.indexedTotal} / ${result.catalogTotal} 段（${percent}%）`;
+      this.indexBar.value = percent;
+      this.indexBar.setAttribute('aria-valuetext', this.indexProgress);
+      const summary = result.complete
         ? `找到 ${result.storyTotal} 段剧情 · ${result.total} 处命中 · ${range}`
-        : `已找到 ${result.storyTotal} 段剧情 · ${result.total} 处命中 · 已索引 ${result.indexedTotal} / ${result.catalogTotal} 段`;
+        : `已找到 ${result.storyTotal} 段剧情 · ${result.total} 处命中`;
+      const progress = result.complete ? `索引 ${percent}%` : this.indexProgress;
+      if (this.status.textContent !== `${summary} ${progress}`)
+        this.status.replaceChildren(
+          node('span', summary + ' '),
+          node('span', progress, 'search-index-progress'),
+        );
       return true;
     };
     try {
@@ -426,10 +461,13 @@ export class StorySearchView {
           if (request !== this.request) return;
           if (state.result && !show(state.result)) return;
           const speed = state.transfers?.bytesPerSecond;
+          const saving = state.result && state.result.indexedTotal === state.result.catalogTotal;
           hint.textContent = [
-            state.resource,
+            this.stories.find((story) => story.id === state.resource)?.label,
             speed ? `${(speed / 1024 / 1024).toFixed(1)} MB/s` : '',
-            '索引中，结果还在补齐；现在即可查看或播放已找到的剧情。',
+            saving
+              ? '索引已建立，正在保存。'
+              : '索引中，结果还在补齐；现在即可查看或播放已找到的剧情。',
           ]
             .filter(Boolean)
             .join(' · ');
