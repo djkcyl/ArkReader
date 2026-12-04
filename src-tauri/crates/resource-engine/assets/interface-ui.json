@@ -11,10 +11,7 @@
   },
   "sha256": "4dcb01a5116b94feea3ae15032e399ef49abc7e0177ce6baf1cbf0f08d30cabd",
   "profile": {
-    "referenceResolution": [
-      1280,
-      720
-    ],
+    "referenceResolution": [1280, 720],
     "font": "/media/native-dialog.ttf",
     "dialogueFrame": "/media/native-dialog-frame.png",
     "source": {

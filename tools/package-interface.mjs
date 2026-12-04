@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { unzipSync, zipSync } from 'fflate';
 import path from 'node:path';
+import { format, resolveConfig } from 'prettier';
 
 const origin = process.argv[2];
 if (!origin)
@@ -170,7 +171,14 @@ async function writeInterface(source, profile, files, assets) {
     assets: [...assets.values()].sort((a, b) => a.name.localeCompare(b.name)),
   };
   await fs.writeFile(target + '/interface-ui.bin', archive);
-  await fs.writeFile(target + '/interface-ui.json', JSON.stringify(manifest, null, 2) + '\n');
+  const manifestPath = target + '/interface-ui.json';
+  await fs.writeFile(
+    manifestPath,
+    await format(JSON.stringify(manifest), {
+      ...(await resolveConfig(manifestPath)),
+      filepath: manifestPath,
+    }),
+  );
   console.log(
     JSON.stringify(
       {

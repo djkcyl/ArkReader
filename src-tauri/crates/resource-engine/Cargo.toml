@@ -1,6 +1,6 @@
 [package]
 name = "arkreader-resource-engine"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 description = "Native, cross-platform resource engine for ArkReader"
 publish = false
