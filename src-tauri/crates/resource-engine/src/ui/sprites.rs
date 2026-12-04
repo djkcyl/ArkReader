@@ -1,5 +1,4 @@
 pub const PLAYER_SPRITES: &[(&str, &str)] = &[
-    ("native-loading-indicator.png", "image_loading_rect"),
     ("native-skip-background.png", "sprite_skip_bkg"),
     ("native-skip-cancel.png", "sprite_skip_cancel"),
     ("native-skip-confirm.png", "sprite_skip_confirm"),
@@ -23,7 +22,6 @@ pub const PLAYER_SPRITES: &[(&str, &str)] = &[
     ("native-control-reader.png", "btn_reader"),
     ("native-dialog-frame.png", "sprite_avg_cutscene"),
     ("native-choice-normal.png", "choice"),
-    ("native-choice-selected.png", "choice_click"),
     ("native-photo-frame.png", "sprite_avg_showItem_photo"),
     ("native-photo-dim.png", "sprite_white"),
     ("native-reader-speed-1.png", "btn_auto1x"),

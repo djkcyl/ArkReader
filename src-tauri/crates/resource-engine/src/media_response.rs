@@ -257,13 +257,23 @@ pub async fn serve(engine: &Engine, name: &str, headers: &HeaderMap) -> Result<R
             _ => "application/octet-stream",
         }
     };
-    let permit = engine.decode.clone().acquire_owned().await?;
+    // Backpressure on an already encoded file/audio range is I/O, not decoding.
+    // Holding these permits for the lifetime of such streams can starve both
+    // image decoders (e.g. during music crossfades or video prebuffering).
+    let permit = if matches!(resource, Resource::Image(_) | Resource::Audio(_)) {
+        Some(engine.decode.clone().acquire_owned().await?)
+    } else {
+        None
+    };
     #[cfg(not(target_os = "emscripten"))]
     let body = {
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, io::Error>>(2);
         let webp = ext == "webp";
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            if tx.is_closed() {
+                return;
+            }
             struct Output {
                 tx: tokio::sync::mpsc::Sender<Result<Bytes, io::Error>>,
                 skip: u64,

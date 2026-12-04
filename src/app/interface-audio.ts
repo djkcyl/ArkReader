@@ -26,6 +26,7 @@ export class InterfaceAudio {
   private buffers = new Map<string, AudioBuffer>();
   private sources = new Set<AudioBufferSourceNode>();
   private volume = 1;
+  private pending = 0;
   constructor() {
     this.volume = audioLevels.get('ui') / 100;
     const unlisten = audioLevels.subscribe((channel, value) => {
@@ -35,15 +36,13 @@ export class InterfaceAudio {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.stop();
     });
-    window.addEventListener('pagehide', () => {
-      unlisten();
+    window.addEventListener('pagehide', (event) => {
       this.stop();
-      void this.context?.close();
-    });
-    document.addEventListener('arkreader-resource-source-changed', () => {
-      this.stop();
-      this.profile = undefined;
-      this.buffers.clear();
+      if (event.persisted) void this.context?.suspend().catch(() => {});
+      else {
+        unlisten();
+        void this.context?.close();
+      }
     });
   }
   async load(signal?: AbortSignal): Promise<void> {
@@ -75,18 +74,27 @@ export class InterfaceAudio {
     );
   }
   unlock() {
-    if (this.context?.state === 'suspended') void this.context.resume().catch(() => {});
+    if (!this.context || this.context.state === 'running' || this.context.state === 'closed')
+      return Promise.resolve();
+    return this.context.resume().catch(() => {});
   }
   setVolume(value: number) {
     this.volume = Math.max(0, Math.min(1, value));
     if (this.master) this.master.gain.setValueAtTime(this.volume, this.context!.currentTime);
   }
   play(role: string) {
-    this.unlock();
+    const pending = ++this.pending;
+    if (this.context && this.context.state !== 'running' && this.context.state !== 'closed') {
+      void this.unlock().then(() => {
+        if (pending === this.pending && this.context?.state === 'running') this.start(role);
+      });
+    } else this.start(role);
+  }
+  private start(role: string) {
     const name = role.startsWith('shell.') ? role.slice(6) : this.profile?.bindings[role]?.cue;
     const cue = name ? this.profile?.cues[name] : undefined,
       buffer = name ? this.buffers.get(name) : undefined;
-    if (!cue || !buffer || !this.context || this.context.state === 'closed' || document.hidden)
+    if (!cue || !buffer || !this.context || this.context.state !== 'running' || document.hidden)
       return;
     const source = this.context.createBufferSource(),
       gain = this.context.createGain();
@@ -109,6 +117,7 @@ export class InterfaceAudio {
     );
   }
   stop() {
+    this.pending++;
     for (const source of this.sources) {
       try {
         source.stop();
@@ -121,7 +130,10 @@ interface Target {
   element: HTMLElement;
   role: string;
   disabledAudio?: boolean;
+  phase?: 'activate' | 'change' | 'explicit';
 }
+const applicationSurfaces =
+  '#intro,.desktop-page,.desktop-rail,#app-loading,#home-music-panel,#home-music-button,#operator-filter-dialog,#version-notice,.ark-select-options';
 function targetFor(target: EventTarget | null): Target | undefined {
   if (!(target instanceof Element) || target.closest('[inert],[hidden]')) return;
   const settings = document.getElementById('reading-settings') as HTMLDialogElement | null;
@@ -138,9 +150,12 @@ function targetFor(target: EventTarget | null): Target | undefined {
       element: target.closest<HTMLButtonElement>('button') ?? skip,
       role: target.closest('#confirm-skip') ? 'normal.skip-confirm' : 'normal.skip-cancel',
     };
-  let element = target.closest<HTMLElement>('button,input,[role="tab"],#script-panel summary');
+  let element = target.closest<HTMLElement>(
+    'button,input,select,summary,a[href],[role="button"],[role="tab"]',
+  );
   const label = target.closest('label');
-  if (label?.control instanceof HTMLInputElement) element = label.control;
+  if (label?.control instanceof HTMLInputElement && !element?.matches('button,a[href]'))
+    element = label.control;
   if (!element) {
     if (target === settings && settings.open && !settings.dataset.audioClosing)
       return { element: settings, role: mode + '.settings-background' };
@@ -149,6 +164,8 @@ function targetFor(target: EventTarget | null): Target | undefined {
   if (element.closest('[data-audio-closing]')) return;
   let role: string | undefined;
   const id = element.id;
+  if (element.matches('.search-log-row'))
+    return { element, role: 'normal.log-back', phase: 'explicit' };
   if (['settings', 'auto', 'auto-speed', 'skip', 'hide', 'reader-mode'].includes(id))
     role = mode + '.' + id;
   else if (id === 'close-settings') role = mode + '.settings-close';
@@ -170,7 +187,11 @@ function targetFor(target: EventTarget | null): Target | undefined {
   else if (['pause', 'window-full', 'full', 'share-story'].includes(id)) role = 'settings.action';
   else if (id === 'resume') role = 'prompt.ok';
   else if (id === 'script-close') role = 'shell.cancel';
-  else if (id === 'script-toggle' || element.closest('#script-panel')) role = 'shell.tab';
+  else if (
+    id === 'script-toggle' ||
+    (element.matches('button,summary') && element.closest('#script-panel'))
+  )
+    role = 'shell.tab';
   else if (['end-continue', 'error-retry', 'resume-continue', 'action-confirm-accept'].includes(id))
     role = 'prompt.confirm';
   else if (['library', 'error-library', 'resume-restart', 'action-confirm-cancel'].includes(id))
@@ -178,25 +199,47 @@ function targetFor(target: EventTarget | null): Target | undefined {
   else if (['leave-story', 'catalog-back', 'load-cancel', 'cache-cancel'].includes(id))
     role = 'shell.cancel';
   else if (
-    element.matches('input[type="checkbox"],input[type="radio"]') &&
-    element.closest('#story-cache-view,#home-music-panel,#operator-filter-dialog')
+    element.matches(
+      'input[type="checkbox"],input[type="radio"],select,[role="option"],[data-unlimited],.search-range-clear,#operator-filter-reset',
+    ) &&
+    element.closest(applicationSurfaces)
   )
     role = 'shell.checkbox';
-  else if (element.matches('[role="tab"],[data-page]')) role = 'shell.tab';
+  else if (element.matches('[role="tab"],[data-page],.archive-tab')) role = 'shell.tab';
   else if (
-    element.matches('button') &&
-    element.closest(
-      '#intro,.desktop-page,.desktop-rail,#app-loading,#home-music-panel,#home-music-button,#operator-filter-dialog,.ark-select-options',
-    )
+    element.matches(
+      '#home-music-close,[data-action="cancel"],.audio-return,.native-catalog-navigation',
+    ) &&
+    element.closest(applicationSurfaces)
+  )
+    role = 'shell.cancel';
+  else if (element.matches('.ark-select-button'))
+    role = element.getAttribute('aria-expanded') === 'true' ? 'shell.cancel' : 'shell.default';
+  else if (element.matches('.brand a[href]')) role = 'shell.tab';
+  else if (
+    element.matches('button,summary,a[href],[role="button"]') &&
+    element.closest(applicationSurfaces)
   )
     role = 'shell.default';
-  return role ? { element, role } : undefined;
+  if (!role) return;
+  const phase = role.startsWith('shell.')
+    ? element.matches('.ark-select-button')
+      ? 'explicit'
+      : element.matches('input[type="checkbox"],input[type="radio"],select')
+        ? 'change'
+        : 'activate'
+    : undefined;
+  return { element, role, phase };
 }
 
 export function mountInterfaceSounds(audio: InterfaceAudio) {
-  const presses = new WeakMap<HTMLElement, number>();
+  // A label's forwarded click has detail=0, just like keyboard activation.
+  // Identify that dispatch itself instead of guessing from press duration.
+  const forwarded = new WeakSet<Element>();
+  const enabled = (item: Target) =>
+    item.disabledAudio || !item.element.matches(':disabled,[aria-disabled="true"]');
   const play = (item: Target | undefined) => {
-    if (item && (!item.element.matches(':disabled') || item.disabledAudio)) audio.play(item.role);
+    if (item && enabled(item)) audio.play(item.role);
   };
   document.addEventListener(
     'pointerdown',
@@ -204,8 +247,7 @@ export function mountInterfaceSounds(audio: InterfaceAudio) {
       if (!event.isTrusted || !event.isPrimary) return;
       audio.unlock();
       const item = targetFor(event.target);
-      if (item && (event.button === 0 || item.disabledAudio)) {
-        presses.set(item.element, performance.now());
+      if (item && !item.phase && (event.button === 0 || item.disabledAudio)) {
         play(item);
       }
     },
@@ -214,20 +256,38 @@ export function mountInterfaceSounds(audio: InterfaceAudio) {
   document.addEventListener(
     'keydown',
     (event) => {
-      if (event.isTrusted) {
-        audio.unlock();
-        const item = targetFor(event.target);
-        if (item && ['Enter', ' '].includes(event.key)) presses.delete(item.element);
-      }
+      if (event.isTrusted) void audio.unlock();
     },
     true,
   );
   document.addEventListener(
     'click',
     (event) => {
-      if (!event.isTrusted || event.detail !== 0) return;
+      if (!event.isTrusted) return;
+      const label = event.target instanceof Element ? event.target.closest('label') : null;
+      if (label?.control && event.target !== label.control) {
+        const control = label.control;
+        forwarded.add(control);
+        setTimeout(() => forwarded.delete(control), 0);
+      }
       const item = targetFor(event.target);
-      if (item && performance.now() - (presses.get(item.element) ?? -Infinity) > 500) play(item);
+      if (!item || !enabled(item) || forwarded.has(item.element)) return;
+      if (item.phase === 'activate') {
+        // Capture before handlers remove/disable the control, but let cancelled
+        // drag clicks finish propagating before deciding whether it activated.
+        setTimeout(() => {
+          if (!event.defaultPrevented || item.element.matches('a[href]')) audio.play(item.role);
+        }, 0);
+      } else if (!item.phase && event.detail === 0) play(item);
+    },
+    true,
+  );
+  document.addEventListener(
+    'change',
+    (event) => {
+      if (!event.isTrusted) return;
+      const item = targetFor(event.target);
+      if (item?.phase === 'change') play(item);
     },
     true,
   );
@@ -236,7 +296,12 @@ export function mountInterfaceSounds(audio: InterfaceAudio) {
     'cancel',
     (event) => {
       const dialog = event.target;
-      if (!(dialog instanceof HTMLDialogElement) || !dialog.open || dialog.dataset.audioClosing)
+      if (
+        !(dialog instanceof HTMLDialogElement) ||
+        !dialog.open ||
+        dialog.inert ||
+        dialog.dataset.audioClosing
+      )
         return;
       if (dialog.id === 'skip-confirm') audio.play('normal.skip-cancel');
       if (dialog.id === 'reading-settings')
@@ -246,6 +311,7 @@ export function mountInterfaceSounds(audio: InterfaceAudio) {
         );
       if (dialog.id === 'history') audio.play('normal.log-back');
       if (dialog.id === 'resume-prompt') audio.play('prompt.cancel');
+      if (dialog.id === 'operator-filter-dialog') audio.play('shell.cancel');
     },
     true,
   );

@@ -97,13 +97,14 @@ pub fn export(
     store: &MediaStore,
     index: &Index,
     picture: &Picture,
+    preview_size: Option<u32>,
 ) -> Result<media::ImageFile> {
     let images = picture
         .parts
         .iter()
         .map(|p| part(env, route(index, p)?, p))
         .collect::<Result<Vec<_>>>()?;
-    compose(store, picture, images)
+    compose(store, picture, images, preview_size)
 }
 pub fn part(env: &Unity, route: &Route, part: &Part) -> Result<crate::image_plan::ImagePlan> {
     let ids = env.routed_objects(route)?;
@@ -133,15 +134,13 @@ pub fn compose(
     store: &MediaStore,
     picture: &Picture,
     images: Vec<crate::image_plan::ImagePlan>,
+    preview_size: Option<u32>,
 ) -> Result<media::ImageFile> {
     ensure!(
         (0..=2).contains(&picture.direction),
         "Unsupported gallery composition"
     );
     ensure!(!images.is_empty(), "Gallery contains no image");
-    if images.len() == 1 {
-        return store.image(&images[0]);
-    }
     let width = if picture.direction == 1 {
         images.iter().map(|i| i.width()).sum()
     } else {
@@ -156,6 +155,21 @@ pub fn compose(
         u64::from(width) * u64::from(height) <= 128 * 1024 * 1024,
         "Gallery composition too large"
     );
-    let result = crate::image_plan::ImagePlan::compose(images, picture.direction)?;
+    let result = if images.len() == 1 {
+        images.into_iter().next().unwrap()
+    } else {
+        crate::image_plan::ImagePlan::compose(images, picture.direction)?
+    };
+    // A gallery card needs a bounded preview. Keep the original recipe for the
+    // inspector so zooming never inherits the thumbnail's resolution.
+    let result = if let Some(size) = preview_size.filter(|&size| width.max(height) > size) {
+        let scale = f64::from(size) / f64::from(width.max(height));
+        result.resize(
+            (f64::from(width) * scale).round().max(1.) as u32,
+            (f64::from(height) * scale).round().max(1.) as u32,
+        )?
+    } else {
+        result
+    };
     store.image(&result)
 }

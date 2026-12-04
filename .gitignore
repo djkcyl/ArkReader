@@ -99,3 +99,4 @@ desktop.ini
 !/tools/verify-native-player.js
 !/tools/verify-startup-ui.mjs
 !/tools/verify-chapter-music.mjs
+!/tools/package-interface.mjs

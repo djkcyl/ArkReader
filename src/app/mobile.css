@@ -14,8 +14,8 @@ body.desktop-app.mobile-app {
   touch-action: manipulation;
 }
 body.mobile-app.mobile-catalog-mode {
-  --app-content-inset: var(--safe-top, 0px) var(--safe-right, 0px) var(--safe-bottom, 0px)
-    var(--safe-left, 0px);
+  --app-content-inset: 0px;
+  --app-surface: #050607;
   background: #050607;
 }
 body.mobile-app.mobile-catalog-mode #app {
@@ -41,10 +41,31 @@ body.mobile-app.mobile-catalog-mode .desktop-rail {
 }
 body.mobile-app.mobile-catalog-mode :is(#library-catalog.catalog-immersive, .native-catalog-host) {
   inset: auto;
-  left: calc(var(--mobile-left, 0px) + var(--safe-left, 0px));
-  top: calc(var(--mobile-top, 0px) + var(--safe-top, 0px));
-  width: calc(var(--mobile-width, 100vw) - var(--safe-left, 0px) - var(--safe-right, 0px));
-  height: calc(var(--mobile-height, 100dvh) - var(--safe-top, 0px) - var(--safe-bottom, 0px));
+  left: var(--mobile-left, 0px);
+  top: var(--mobile-top, 0px);
+  width: var(--mobile-width, 100vw);
+  height: var(--mobile-height, 100dvh);
+}
+/* Paint through the cutout; only edge controls need the safe area. Values are
+   converted to the authored stage coordinates, including page rotation. */
+body.mobile-app .native-catalog-host {
+  --catalog-safe-top: calc(var(--safe-top, 0px) / var(--catalog-scale, 1));
+  --catalog-safe-right: calc(var(--safe-right, 0px) / var(--catalog-scale, 1));
+  --catalog-safe-left: calc(var(--safe-left, 0px) / var(--catalog-scale, 1));
+}
+body.mobile-app .native-catalog-host.native-catalog-rotated {
+  --catalog-safe-top: calc(var(--safe-right, 0px) / var(--catalog-scale, 1));
+  --catalog-safe-right: calc(var(--safe-bottom, 0px) / var(--catalog-scale, 1));
+  --catalog-safe-left: calc(var(--safe-top, 0px) / var(--catalog-scale, 1));
+}
+body.mobile-app .native-catalog-navigation {
+  translate: var(--catalog-safe-left) var(--catalog-safe-top);
+}
+body.mobile-app .native-catalog-inspect-previous {
+  translate: var(--catalog-safe-left) 0;
+}
+body.mobile-app .native-catalog-inspect-next {
+  translate: calc(0px - var(--catalog-safe-right)) 0;
 }
 body.mobile-app #app {
   height: calc(

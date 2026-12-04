@@ -3,6 +3,7 @@ import { directoryMusic } from './directory-music';
 import {
   resourceRequest,
   prepareRemoteOperation,
+  releasePreparedResources,
   type OperationStatus,
   type TransferSummary,
 } from './resource-api';
@@ -41,6 +42,8 @@ import {
   clearCatalogImages,
   observeCatalogImages,
   cloneCatalogArt,
+  catalogImageReady,
+  catalogImages,
 } from './native-catalog-images';
 
 interface StoryLocation {
@@ -135,10 +138,21 @@ export class NativeCatalogView {
   private unavailableDetailCovers = new Set<string>();
   private painter?: NativeCatalogPainter;
   private preloaded = false;
+  private fullPreloaded = false;
+  private preparedViews = new Set<string>();
+  private warmController?: AbortController;
+  private warming?: Promise<void>;
+  private warmTimer?: ReturnType<typeof setTimeout>;
+  private videoController?: AbortController;
   private images: Record<string, NativeArt> = {};
   private paintRevision = 0;
   private videos: Record<string, { url: string }> = {};
   private pictures: Record<string, ImageFile> = {};
+  private galleryPreviews: Record<string, ImageFile> = {};
+  private galleryPreviewSizes: Record<string, number> = {};
+  private galleryWanted = new Set<string>();
+  private galleryResources: { result: Prepared; preview: boolean }[] = [];
+  private galleryWarmController?: AbortController;
   private summaries: Record<string, string> = {};
   private galleryDirty = false;
   private backdropRevision = 0;
@@ -268,7 +282,12 @@ export class NativeCatalogView {
         if (video) void video.play().catch(() => {});
         else if (!this.navigationBusy && this.state.screen === 'lines' && this.painter && this.data)
           this.mapBackground(this.line());
+        this.warmOtherPages();
       } else {
+        this.galleryWarmController?.abort();
+        clearTimeout(this.warmTimer);
+        this.warmController?.abort();
+        this.videoController?.abort();
         this.effects?.stop();
         this.particles?.stop();
         this.galleryParticles?.stop();
@@ -279,6 +298,13 @@ export class NativeCatalogView {
     };
     new IntersectionObserver(visibility).observe(this.root);
     document.addEventListener('visibilitychange', visibility);
+    document.addEventListener('arkreader-playback-state', (event) => {
+      if ((event as CustomEvent).detail.playing) {
+        clearTimeout(this.warmTimer);
+        this.warmController?.abort();
+        this.videoController?.abort();
+      } else this.warmOtherPages();
+    });
     try {
       this.enabled = localStorage.getItem('arkreader.catalogMode') === 'native';
       const saved = JSON.parse(localStorage.getItem('arkreader.nativeCatalog') ?? '{}');
@@ -378,6 +404,7 @@ export class NativeCatalogView {
     resumeWarmView(this);
     const request = ++this.generation;
     this.controller?.abort();
+    this.galleryWarmController?.abort();
     this.setBusy(true);
     this.enabled = true;
     this.opening ||= this.root.hidden;
@@ -438,6 +465,11 @@ export class NativeCatalogView {
     await this.navigate();
   }
   hide(remember = false, forPlayback = false, release = false): void {
+    this.galleryWanted.clear();
+    this.galleryWarmController?.abort();
+    clearTimeout(this.warmTimer);
+    this.warmController?.abort();
+    this.videoController?.abort();
     if (!forPlayback) directoryMusic('native', undefined, false);
     resumeWarmView(this);
     const keep =
@@ -489,9 +521,14 @@ export class NativeCatalogView {
     this.toolbar = this.displayedToolbar;
     if (!keep) {
       this.preloaded = false;
+      this.fullPreloaded = false;
+      this.preparedViews.clear();
       this.unavailableDetailCovers.clear();
       this.images = {};
       this.pictures = {};
+      this.galleryPreviews = {};
+      this.galleryPreviewSizes = {};
+      this.galleryResources = [];
       this.videos = {};
       this.summaries = {};
       this.painter?.dispose();
@@ -569,6 +606,7 @@ export class NativeCatalogView {
   }
   private async prepareDetailCovers(signal: AbortSignal): Promise<void> {
     for (const detail of Object.values(this.generatedDetails)) {
+      if (this.state.screen !== 'collaborations' && detail.id !== this.state.set) continue;
       const url = detail.generated?.coverUrl,
         key = `reader-cover:${detail.group}`;
       if (!url || this.images[key] || this.unavailableDetailCovers.has(key)) continue;
@@ -605,6 +643,7 @@ export class NativeCatalogView {
     const width = this.rotated ? box.height : box.width,
       height = this.rotated ? box.width : box.height;
     this.scale = Math.min(width / 1280, height / 720);
+    this.root.style.setProperty('--catalog-scale', String(this.scale));
     const next = Math.max(1280, width / this.scale),
       nextHeight = height / this.scale;
     this.stage.style.width = `${next}px`;
@@ -628,6 +667,11 @@ export class NativeCatalogView {
     this.effects?.start();
   }
   private async navigate(): Promise<void> {
+    this.galleryWanted.clear();
+    this.galleryWarmController?.abort();
+    clearTimeout(this.warmTimer);
+    this.warmController?.abort();
+    this.videoController?.abort();
     this.galleryDirty = false;
     if (this.state.screen !== 'lines' && this.lastRendered?.screen === 'lines') this.resetLines();
     if (this.state.screen === 'lines')
@@ -644,6 +688,7 @@ export class NativeCatalogView {
     this.pending = this.pending
       .catch(() => {})
       .then(async () => {
+        await this.warming;
         if (controller.signal.aborted || this.root.hidden) return;
         if (
           this.state.screen === 'lines' &&
@@ -652,11 +697,18 @@ export class NativeCatalogView {
           this.state.focus = this.line().locations.find((n) => n.kind === 0)?.set;
           if (this.state.focus) this.root.dataset.focusSet = this.state.focus;
         }
-        if (!this.preloaded) {
-          this.preparation('预载原版模式资源…', 0);
+        const view = {
+          screen: this.state.screen,
+          line: this.state.line,
+          set: this.state.set,
+          group: this.state.group ?? this.detailSet(this.state.set ?? '')?.group,
+        };
+        const viewKey = JSON.stringify(view);
+        if (!this.fullPreloaded && !this.preparedViews.has(viewKey)) {
+          this.preparation('准备当前原版页面…', 0);
           const result = await prepareRemoteOperation<Prepared>(
             '/api/native-catalog/prepare',
-            {},
+            { view },
             controller.signal,
             (progress) =>
               this.preparation(progress.message, (progress.overallProgress ?? 0) * 0.94, progress),
@@ -667,19 +719,19 @@ export class NativeCatalogView {
             generation !== this.generation ||
             version !== this.catalog.version ||
             this.root.hidden
-          )
+          ) {
+            releasePreparedResources(result);
             return;
-          Object.assign(this.images, result.images);
-          Object.assign(this.pictures, result.pictures);
-          Object.assign(this.summaries, result.summaries);
-          Object.assign(this.videos, result.videos);
+          }
           if (!result.layout) throw Error('原版目录界面尚未完整准备');
           this.preparation('加载界面与特效…', 0.94);
-          await this.loadLayout(result.layout, controller.signal);
+          await this.mergePrepared(result, controller.signal);
           controller.signal.throwIfAborted();
           if (generation !== this.generation || version !== this.catalog.version) return;
           this.preloaded = true;
+          this.preparedViews.add(viewKey);
         }
+        await this.preparePageEffects(this.state.screen, controller.signal);
         await this.prepareDetailCovers(controller.signal);
         const gallery = ['gallery', 'inspect'].includes(this.state.screen)
           ? this.state.set
@@ -688,12 +740,8 @@ export class NativeCatalogView {
           this.state.screen === 'inspect'
             ? this.selectedDisplay().pictures[this.state.picture ?? 0].id
             : undefined;
-        const missing =
-          gallery &&
-          (picture
-            ? !this.pictures[picture]
-            : this.data!.galleries[gallery].some((d) => !this.pictures[d.pictures[0].id]));
-        if (missing) await this.prepareGallery(gallery, picture, controller.signal, true);
+        if (gallery && picture && !this.pictures[picture])
+          await this.prepareGallery(gallery, [picture], false, controller.signal, true);
         if (generation !== this.generation || version !== this.catalog.version || this.root.hidden)
           return;
         this.render();
@@ -706,99 +754,160 @@ export class NativeCatalogView {
         this.failure(error);
     }
   }
+  private async mergePrepared(result: Prepared, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    Object.assign(this.images, result.images);
+    Object.assign(this.pictures, result.pictures);
+    Object.assign(this.summaries, result.summaries);
+    Object.assign(this.videos, result.videos);
+    if (!result.layout) return;
+    if (!this.painter) await this.loadLayout(result.layout, signal);
+    else {
+      for (const field of ['prefabs', 'fonts', 'animations'] as const)
+        for (const [name, value] of Object.entries(result.layout[field]))
+          if (!(name in this.painter.layout[field]))
+            Object.assign(this.painter.layout[field], { [name]: value });
+      await this.painter.loadFonts(signal);
+    }
+    signal.throwIfAborted();
+  }
+  private warmOtherPages(): void {
+    clearTimeout(this.warmTimer);
+    if (
+      !this.preloaded ||
+      this.fullPreloaded ||
+      ['gallery', 'inspect'].includes(this.state.screen) ||
+      (this.warmController && !this.warmController.signal.aborted) ||
+      (this.videoController && !this.videoController.signal.aborted) ||
+      this.root.hidden ||
+      this.navigationBusy ||
+      document.hidden ||
+      document.body.matches('.playing,.resource-loading')
+    )
+      return;
+    const generation = this.generation;
+    this.warmTimer = setTimeout(() => {
+      if (generation !== this.generation || this.root.hidden) return;
+      const controller = new AbortController();
+      this.warmController = controller;
+      this.warming = (async () => {
+        let result: Prepared | undefined;
+        try {
+          result = await prepareRemoteOperation<Prepared>(
+            '/api/native-catalog/prepare',
+            { background: true },
+            controller.signal,
+            undefined,
+            true,
+            this.resourceLifetime.signal,
+          );
+          controller.signal.throwIfAborted();
+          if (generation !== this.generation || this.root.hidden) {
+            releasePreparedResources(result);
+            return;
+          }
+          await this.mergePrepared(result, controller.signal);
+          for (const screen of ['overall', 'gallery', 'detail'] as const) {
+            await new Promise((resolve) => setTimeout(resolve, 16));
+            controller.signal.throwIfAborted();
+            await this.preparePageEffects(screen, controller.signal);
+          }
+          this.fullPreloaded = true;
+        } catch (error) {
+          if (result) releasePreparedResources(result);
+          if (!controller.signal.aborted) console.warn('Catalog preload:', error);
+        } finally {
+          if (this.warmController === controller) this.warmController = undefined;
+        }
+      })();
+    }, 500);
+  }
   private async prepareGallery(
     gallery: string,
-    picture: string | undefined,
+    pictures: string[],
+    preview: boolean,
     signal: AbortSignal,
     report = false,
+    background = false,
+    previewSize?: number,
+    update?: (state: OperationStatus<Prepared>) => void,
   ): Promise<void> {
     const result = await prepareRemoteOperation<Prepared>(
       '/api/native-catalog/prepare',
-      { gallery, picture },
+      { gallery, pictures, preview, background, preview_size: previewSize },
       signal,
       report
         ? (progress) => this.preparation(progress.message, progress.overallProgress ?? 0, progress)
-        : undefined,
-      false,
+        : update,
+      background,
       this.resourceLifetime.signal,
     );
     signal.throwIfAborted();
-    Object.assign(this.pictures, result.pictures);
+    const files = preview ? this.galleryPreviews : this.pictures;
+    Object.assign(files, result.pictures);
+    if (preview)
+      for (const id of Object.keys(result.pictures))
+        this.galleryPreviewSizes[id] = previewSize ?? 960;
+    for (const entry of [...this.galleryResources]) {
+      if (
+        entry.preview === preview &&
+        !Object.entries(entry.result.pictures).some(([id, file]) => files[id] === file)
+      ) {
+        releasePreparedResources(entry.result);
+        this.galleryResources.splice(this.galleryResources.indexOf(entry), 1);
+      }
+    }
+    this.galleryResources.push({ result, preview });
+    this.trimGalleryResources(preview, new Set(pictures));
+  }
+  private trimGalleryResources(preview: boolean, keep: Set<string>): void {
+    if (preview) for (const id of this.galleryWanted) keep.add(id);
+    const files = preview ? this.galleryPreviews : this.pictures;
+    for (const button of this.stage.querySelectorAll<HTMLElement>(
+      '[data-picture][data-ready],[data-picture][data-preparing]',
+    ))
+      keep.add(button.dataset.picture!);
+    if (this.state.screen === 'inspect')
+      keep.add(this.selectedDisplay().pictures[this.state.picture ?? 0].id);
+    for (const entry of [...this.galleryResources]) {
+      if (Object.keys(files).length <= (preview ? 24 : 3)) break;
+      if (
+        entry.preview !== preview ||
+        Object.keys(entry.result.pictures).some((id) => keep.has(id))
+      )
+        continue;
+      for (const [id, file] of Object.entries(entry.result.pictures))
+        if (files[id] === file) {
+          delete files[id];
+          if (preview) delete this.galleryPreviewSizes[id];
+        }
+      releasePreparedResources(entry.result);
+      this.galleryResources.splice(this.galleryResources.indexOf(entry), 1);
+    }
   }
   private async loadLayout(layout: NativeCatalogLayout, signal: AbortSignal): Promise<void> {
     const painter = new NativeCatalogPainter(layout);
-    let flow: NativeCatalogFlow | undefined,
-      particles: NativeCatalogParticles | undefined,
-      galleryParticles: NativeCatalogParticles | undefined,
-      detailEffects: NativeCatalogParticles | undefined,
-      detailBackdrop: NativeCatalogBackdrop | undefined;
+    const flow = new NativeCatalogFlow(
+      this.stage,
+      () => !document.hidden && !this.root.hidden && !!this.root.getClientRects().length,
+    );
     try {
-      await painter.loadFonts();
-      signal.throwIfAborted();
-      flow = new NativeCatalogFlow(
-        this.stage,
-        () => !document.hidden && !this.root.hidden && !!this.root.getClientRects().length,
-      );
-      await flow.load(
-        Object.values(layout.prefabs).flatMap((p) =>
-          Object.values(p.nodes).flatMap((n) => (n.flow ? [n.flow] : [])),
+      const loaded = await Promise.allSettled([
+        painter.loadFonts(signal),
+        flow.load(
+          Object.values(layout.prefabs).flatMap((p) =>
+            Object.values(p.nodes).flatMap((n) => (n.flow ? [n.flow] : [])),
+          ),
+          signal,
         ),
-        signal,
-      );
-      particles = new NativeCatalogParticles(
-        () =>
-          this.lastRendered?.screen === 'overall' &&
-          !document.hidden &&
-          !this.root.hidden &&
-          !!this.root.getClientRects().length,
-      );
-      await particles.load(layout.decorations, {
-        animation: layout.animations.stage_mix_story_overall_state_bkg_enter,
-        roots: [
-          'layer_bkg/image_bkg/group_bkg/uiparticle_fx_bkg',
-          'layer_bkg/image_bkg/group_bkg/uiparticle_fx_star',
-        ],
-      });
-      galleryParticles = new NativeCatalogParticles(
-        () =>
-          this.lastRendered?.screen === 'gallery' &&
-          !this.root.hidden &&
-          !document.hidden &&
-          !!this.root.getClientRects().length,
-      );
-      await galleryParticles.load(layout.galleryDecorations);
-      detailEffects = new NativeCatalogParticles(
-        () =>
-          this.lastRendered?.screen === 'detail' &&
-          !document.hidden &&
-          !this.root.hidden &&
-          !!this.root.getClientRects().length,
-        true,
-      );
-      await detailEffects.load(layout.detailEffects, {
-        animation: [
-          layout.animations.stage_mix_story_retro_in,
-          layout.animations.stage_mix_story_retro_switch,
-        ],
-        roots: ['layer_bkg/fx_wipe_in', 'layer_bkg/fx_wipe'],
-      });
-      detailBackdrop = new NativeCatalogBackdrop(
-        layout.detailBackground,
-        () => this.lastRendered?.screen === 'detail' && !document.hidden && !this.root.hidden,
-      );
+      ]);
+      const failed = loaded.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failed) throw failed.reason;
       signal.throwIfAborted();
-      this.galleryParticles?.dispose();
-      this.galleryParticles = galleryParticles;
-      this.detailEffects?.dispose();
-      this.detailEffects = detailEffects;
-      this.detailBackdrop?.dispose();
-      this.detailBackdrop = detailBackdrop;
       this.painter?.dispose();
       this.effects?.dispose();
-      this.particles?.dispose();
       this.painter = painter;
       this.effects = flow;
-      this.particles = particles;
       this.motion?.clear();
       this.motion = new NativeCatalogMotion(layout);
       this.lineFocus?.clear();
@@ -814,11 +923,69 @@ export class NativeCatalogView {
       flow.attach(this.page, this.canvas, false);
     } catch (error) {
       painter.dispose();
-      flow?.dispose();
-      particles?.dispose();
-      galleryParticles?.dispose();
-      detailEffects?.dispose();
-      detailBackdrop?.dispose();
+      flow.dispose();
+      throw error;
+    }
+  }
+  private async preparePageEffects(screen: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const layout = this.painter!.layout;
+    if (!['overall', 'gallery', 'detail'].includes(screen)) return;
+    if (
+      (screen === 'overall' && this.particles) ||
+      (screen === 'gallery' && this.galleryParticles) ||
+      (screen === 'detail' && this.detailEffects)
+    )
+      return;
+    const effect = new NativeCatalogParticles(
+      () =>
+        this.lastRendered?.screen === screen &&
+        !document.hidden &&
+        !this.root.hidden &&
+        !!this.root.getClientRects().length,
+      screen === 'detail',
+      screen !== 'detail',
+    );
+    try {
+      if (screen === 'overall') {
+        await effect.load(
+          layout.decorations,
+          {
+            animation: layout.animations.stage_mix_story_overall_state_bkg_enter,
+            roots: [
+              'layer_bkg/image_bkg/group_bkg/uiparticle_fx_bkg',
+              'layer_bkg/image_bkg/group_bkg/uiparticle_fx_star',
+            ],
+          },
+          signal,
+        );
+      } else if (screen === 'gallery') {
+        await effect.load(layout.galleryDecorations, undefined, signal);
+      } else {
+        await effect.load(
+          layout.detailEffects,
+          {
+            animation: [
+              layout.animations.stage_mix_story_retro_in,
+              layout.animations.stage_mix_story_retro_switch,
+            ],
+            roots: ['layer_bkg/fx_wipe_in', 'layer_bkg/fx_wipe'],
+          },
+          signal,
+        );
+      }
+      signal.throwIfAborted();
+      if (screen === 'overall') this.particles = effect;
+      else if (screen === 'gallery') this.galleryParticles = effect;
+      else {
+        this.detailEffects = effect;
+        this.detailBackdrop = new NativeCatalogBackdrop(
+          layout.detailBackground,
+          () => this.lastRendered?.screen === 'detail' && !document.hidden && !this.root.hidden,
+        );
+      }
+    } catch (error) {
+      effect.dispose();
       throw error;
     }
   }
@@ -847,6 +1014,7 @@ export class NativeCatalogView {
         button.inert = busy;
   }
   private clearBackdrop(): void {
+    this.videoController?.abort();
     this.backdropRevision++;
     cancelAnimationFrame(this.backdropFrame);
     this.backdropTransitioning = false;
@@ -1066,7 +1234,9 @@ export class NativeCatalogView {
       if (galleryPage) {
         const page = 'cg_gallery_page',
           path = this.painter.prefab(page).nodes[''].bindings!.backButtonRect;
-        this.toolbar.append(this.authoredButton(page, path, '', '返回', () => this.back()));
+        const back = this.authoredButton(page, path, '', '返回', () => this.back());
+        back.classList.add('native-catalog-navigation');
+        this.toolbar.append(back);
         this.toolbar.querySelector('button')!.dataset.catalogNavigation = 'back';
       }
       for (const [key, label, action] of [
@@ -1078,6 +1248,7 @@ export class NativeCatalogView {
         if (!art) continue;
         const [x, y, width, height] = art.rect;
         const button = this.button(label, art.hitbox, action);
+        button.classList.add('native-catalog-navigation');
         button.dataset.catalogNavigation = key === 'btn_topmenu_back' ? 'back' : 'home';
         button.append(nativeArt(art, [x - art.hitbox[0], y - art.hitbox[1], width, height]));
         this.toolbar.append(button);
@@ -1168,16 +1339,14 @@ export class NativeCatalogView {
     this.toolbar.style.visibility = 'hidden';
     if (
       !this.displayedCanvas.childElementCount &&
-      [...this.stage.querySelectorAll<HTMLImageElement>('img')].some((img) => !img.complete)
+      catalogImages(this.stage).some((img) => !img.complete)
     ) {
       this.preparation('正在显示画面…', 0.98);
     }
     void Promise.all([
       ...[
-        ...page.querySelectorAll<HTMLImageElement>('img'),
-        ...(background.parentElement === page
-          ? []
-          : background.querySelectorAll<HTMLImageElement>('img')),
+        ...catalogImages(page),
+        ...(background.parentElement === page ? [] : catalogImages(background)),
       ].map((img) => img.decode()),
       this.backdropReady,
     ])
@@ -1252,6 +1421,7 @@ export class NativeCatalogView {
         page.style.visibility = canvas.style.visibility = toolbar.style.visibility = '';
         this.status.hidden = true;
         this.setBusy(false);
+        this.warmOtherPages();
         for (const callback of ready) callback();
         const animation = this.motion!.start();
         if (inspectSwitch) {
@@ -1350,6 +1520,7 @@ export class NativeCatalogView {
       return;
     }
     this.backdropRevision++;
+    this.videoController?.abort();
     if (this.pendingPoster) releaseCatalogImages(this.pendingPoster);
     cancelAnimationFrame(this.backdropFrame);
     this.backgroundKey = identity;
@@ -1413,9 +1584,7 @@ export class NativeCatalogView {
     };
     this.backdropStart = start;
     if (defer) this.afterPaint.push(start);
-    this.backdropReady = Promise.all(
-      [...poster.querySelectorAll('img')].map((img) => img.decode()),
-    ).then(() => {
+    this.backdropReady = Promise.all(catalogImages(poster).map((img) => img.decode())).then(() => {
       // A new storyline's background and cards become visible in the same commit.
       // Scroll-only background changes can start as soon as the poster is decoded.
       if (!defer) start();
@@ -1455,7 +1624,36 @@ export class NativeCatalogView {
         video.remove();
       });
     };
-    play();
+    if (this.videos[key]) play();
+    else {
+      clearTimeout(this.warmTimer);
+      this.warmController?.abort();
+      const controller = new AbortController();
+      this.videoController = controller;
+      void prepareRemoteOperation<Prepared>(
+        '/api/native-catalog/prepare',
+        { video: key },
+        controller.signal,
+        undefined,
+        false,
+        this.resourceLifetime.signal,
+      )
+        .then((result) => {
+          if (revision !== this.backdropRevision || this.root.hidden) {
+            releasePreparedResources(result);
+            return;
+          }
+          Object.assign(this.videos, result.videos);
+          play();
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted) console.warn('Catalog background:', error);
+        })
+        .finally(() => {
+          if (this.videoController === controller) this.videoController = undefined;
+          this.warmOtherPages();
+        });
+    }
   }
   private linesNavigation(animate = false): void {
     this.lineFocus!.select(this.state.line, !this.entering && this.state.expanded !== false);
@@ -1505,7 +1703,7 @@ export class NativeCatalogView {
     }
     const finish = () => {
       if (!transition) return;
-      void Promise.all([...layer.querySelectorAll('img')].map((image) => image.decode()))
+      void Promise.all(catalogImages(layer).map((image) => image.decode()))
         .then(() => {
           if (revision !== this.lineTransition || this.root.hidden || !layer.isConnected) {
             layer.remove();
@@ -2530,7 +2728,7 @@ export class NativeCatalogView {
   }
   private pictureArt(file: ImageFile): NativeArt {
     return {
-      image: file,
+      image: { ...file, pixels: true },
       sprite: {
         rect: file,
         textureRect: file,
@@ -2597,25 +2795,31 @@ export class NativeCatalogView {
       ),
       scrollRect = nativeRect(prefab, `${base}/panel_cg/scroll_display_group/viewport`, size),
       top = scrollRect[1] + (scrollRect[3] - head.size[1]) / 2 - head.nodes[''].position.y;
+    type GalleryRow = {
+      x: number;
+      set: string;
+      button: HTMLElement;
+      display: GalleryDisplay;
+      size: [number, number];
+      drawn: boolean;
+    };
     const columns: {
         node: HTMLElement;
         reflection: HTMLElement;
         x: number;
         width: number;
         kind: string;
+        rows: GalleryRow[];
+        mounted: boolean;
+        dirty: boolean;
+        used: number;
       }[] = [],
       ranges: {
         set: StorySet;
         x: number;
         end: number;
         center: number;
-        rows: {
-          x: number;
-          button: HTMLElement;
-          display: GalleryDisplay;
-          size: [number, number];
-          drawn: boolean;
-        }[];
+        rows: GalleryRow[];
       }[] = [];
     let x = (this.width - head.size[0]) / 2;
     for (const set of sets) {
@@ -2635,8 +2839,9 @@ export class NativeCatalogView {
           reflection = element('div', 'native-catalog-gallery-reflection');
         positionNative(group, [x, top, width, head.size[1]]);
         positionNative(reflection, [x, top + head.size[1] * 2 + 40, width, head.size[1]]);
-        content.append(group, reflection);
-        columns.push({
+        group.hidden = reflection.hidden = true;
+        reflection.setAttribute('aria-hidden', 'true');
+        const galleryColumn = {
           node: group,
           reflection,
           x,
@@ -2644,7 +2849,12 @@ export class NativeCatalogView {
           kind: first
             ? 'cg_gallery_collection_display_head'
             : 'cg_gallery_collection_display_column',
-        });
+          rows: [] as GalleryRow[],
+          mounted: false,
+          dirty: false,
+          used: 0,
+        };
+        columns.push(galleryColumn);
         for (let row = 0; row < (first ? 1 : 3) && at < displays.length; row++, at++) {
           const display = displays[at],
             box: [number, number] = first ? head.size : [small.x, small.y],
@@ -2652,6 +2862,10 @@ export class NativeCatalogView {
               display.name,
               [0, first ? 0 : row * (small.y + spacing), ...box],
               () => {
+                if (button.dataset.failed) {
+                  retryPicture(display.pictures[0].id);
+                  return;
+                }
                 this.state.set = set.id;
                 this.state.display = display.id;
                 this.state.picture = 0;
@@ -2660,15 +2874,19 @@ export class NativeCatalogView {
             );
           button.classList.add('native-catalog-gallery-image');
           button.dataset.picture = display.pictures[0].id;
+          button.setAttribute('aria-busy', 'true');
           group.append(button);
-          range.rows.push({ x, button, display, size: box, drawn: false });
+          const entry = { x, set: set.id, button, display, size: box, drawn: false };
+          range.rows.push(entry);
+          galleryColumn.rows.push(entry);
         }
         x += width + gap;
       }
       range.end = x - gap;
       ranges.push(range);
     }
-    content.style.width = `${x - gap + (this.width - columns.at(-1)!.width) / 2}px`;
+    const contentWidth = x - gap + (this.width - columns.at(-1)!.width) / 2;
+    content.style.width = `${contentWidth}px`;
     const current = ranges.find((r) => r.set.id === this.state.set)!;
     // horizontal belongs to the whole storyline, rather than resetting at every chapter.
     viewport.scrollLeft = this.state.horizontal || current.center - this.width / 2;
@@ -2685,6 +2903,8 @@ export class NativeCatalogView {
       () => !this.navigationBusy,
       [viewport],
       prefab.nodes[`${base}/panel_cg/scroll_display_group`].scroll,
+      () => ({ viewport: Math.round(this.width), content: Math.round(contentWidth) }),
+      () => scroll(),
     );
     const footer = element('div', 'native-catalog-gallery-footer');
     this.canvas.append(painter.graphics(name, `${ui}/panel_chapter_title/mask`, size), footer);
@@ -2729,7 +2949,11 @@ export class NativeCatalogView {
       titleViews.forEach((view, index) => {
         const distance = index - titlePosition,
           time = Math.max(0, Math.min(4, 2 + distance));
-        view.button.hidden = Math.abs(distance) >= 2;
+        const hidden = Math.abs(distance) >= 2;
+        if (view.button.hidden !== hidden) view.button.hidden = hidden;
+        const hitHidden = Math.abs(distance) > 1.01;
+        if (view.hit.hidden !== hitHidden) view.hit.hidden = hitHidden;
+        if (hidden) return;
         view.apply(time);
         const shift = painter.sample(view.binding.name, '', 'm_AnchoredPosition.x', time),
           scale = painter.sample(view.binding.name, '', 'scale.x', time);
@@ -2739,7 +2963,6 @@ export class NativeCatalogView {
           256 * scale,
           128 * scale,
         ]);
-        view.hit.hidden = Math.abs(distance) > 1.01;
       });
     const selectTitle = (index: number) => {
       if (index === selected) return;
@@ -2760,19 +2983,87 @@ export class NativeCatalogView {
       };
       tick(began);
     };
+    const rows = ranges.flatMap((range) => range.rows);
+    const active = new Map<string, AbortController>();
+    let metadata: { ids: string[]; controller: AbortController } | undefined;
+    const failures = new Map<string, { attempts: number; retryAt: number }>();
+    const loadingLabels = new Map<string, string>();
+    let wanted = new Set<string>();
+    let columnClock = 0;
+    let loadTimer: ReturnType<typeof setTimeout> | undefined;
+    let scheduledAt = Infinity;
+    const idOf = (row: GalleryRow) => row.display.pictures[0].id;
+    const previewSize = (row: GalleryRow) =>
+      row.size[0] * this.scale * Math.min(devicePixelRatio || 1, 2) > 480 ? 960 : 480;
+    const prepared = (row: GalleryRow) =>
+      !!this.galleryPreviews[idOf(row)] &&
+      (this.galleryPreviewSizes[idOf(row)] ?? 0) >= previewSize(row);
+    const ready = (row: GalleryRow) => {
+      const file = this.galleryPreviews[idOf(row)];
+      return prepared(row) && catalogImageReady(file.url, true);
+    };
+    const showLoading = (row: GalleryRow) => {
+      if (row.drawn || row.button.dataset.failed || !row.button.isConnected) return;
+      let label = row.button.querySelector<HTMLElement>('.native-catalog-gallery-message');
+      if (!label) {
+        label = element('span', 'native-catalog-gallery-message');
+        row.button.append(label);
+      }
+      const text = loadingLabels.get(idOf(row)) ?? '准备图片…';
+      if (label.textContent !== text) label.textContent = text;
+    };
+    const loading = (ids: string[], text: string) => {
+      const selected = new Set(ids);
+      for (const id of ids) loadingLabels.set(id, text);
+      for (const row of rows) if (selected.has(idOf(row))) showLoading(row);
+    };
     const draw = () => {
       const left = viewport.scrollLeft - this.width / 2,
         right = left + this.width * 2;
-      for (const range of ranges)
-        for (const row of range.rows) {
-          if (row.x + row.size[0] < left || row.x > right) {
-            if (row.drawn) row.button.replaceChildren();
-            row.drawn = false;
+      for (const c of columns) {
+        const mounted = c.x + c.width >= left && c.x <= right;
+        if (!mounted) {
+          if (!c.mounted) continue;
+          c.node.hidden = c.reflection.hidden = true;
+          c.mounted = false;
+          if (!c.rows.some((row) => row.drawn)) {
+            c.node.remove();
+            c.reflection.remove();
+          }
+          continue;
+        }
+        c.used = ++columnClock;
+        if (!c.mounted) {
+          if (c.node.parentElement !== content) content.append(c.node, c.reflection);
+          c.node.hidden = c.reflection.hidden = false;
+          c.mounted = true;
+        }
+        for (const row of c.rows) {
+          if (row.drawn) continue;
+          const id = idOf(row),
+            failed = (failures.get(id)?.attempts ?? 0) >= 2;
+          if (failed && !row.button.dataset.failed) {
+            row.button.dataset.failed = 'true';
+            row.button.setAttribute('aria-busy', 'false');
+            row.button.replaceChildren(
+              element('span', 'native-catalog-gallery-message', '加载失败，点击重试'),
+            );
+          } else if (!failed && row.button.dataset.failed) {
+            delete row.button.dataset.failed;
+            row.button.replaceChildren();
+            row.button.setAttribute('aria-busy', 'true');
+          }
+          if (!ready(row)) {
+            showLoading(row);
             continue;
           }
-          const file = this.pictures[row.display.pictures[0].id];
-          if (!file || row.drawn) continue;
+          const file = this.galleryPreviews[id];
+          row.button.replaceChildren();
+          delete row.button.dataset.failed;
           row.drawn = true;
+          row.button.dataset.ready = '';
+          row.button.setAttribute('aria-busy', 'false');
+          c.dirty = true;
           item.nodes.group_more.active = item.nodes.group_num.active =
             row.display.pictures.length > 1;
           painter.withLayout(
@@ -2801,56 +3092,199 @@ export class NativeCatalogView {
             row.size,
           );
         }
-      for (const c of columns) {
-        if (
-          c.reflection.childElementCount !== c.node.childElementCount ||
-          c.node.dataset.reflection !== String(c.node.querySelectorAll('img').length)
-        ) {
+        if (c.dirty) {
+          releaseCatalogImages(c.reflection);
           c.reflection.replaceChildren(...[...c.node.children].map(cloneCatalogArt));
           c.reflection.querySelectorAll('button').forEach((b) => {
             b.tabIndex = -1;
             b.removeAttribute('aria-label');
           });
-          c.node.dataset.reflection = String(c.node.querySelectorAll('img').length);
+          c.dirty = false;
         }
       }
+      // Keep a small recent set of fully built columns for direction reversals.
+      // Repeatedly destroying/rebuilding their authored art caused drag hitches.
+      const retained = columns.filter((c) => c.rows.some((row) => row.drawn));
+      let count = retained.length;
+      const limit = Math.max(8, retained.filter((c) => c.mounted).length);
+      for (const c of retained.filter((c) => !c.mounted).sort((a, b) => a.used - b.used)) {
+        if (count <= limit) break;
+        count--;
+        releaseCatalogImages(c.node);
+        releaseCatalogImages(c.reflection);
+        c.reflection.replaceChildren();
+        for (const row of c.rows) {
+          row.button.replaceChildren();
+          delete row.button.dataset.ready;
+          row.drawn = false;
+        }
+        c.dirty = true;
+        c.node.remove();
+        c.reflection.remove();
+      }
     };
-    let loading = false;
-    const failed = new Set<string>();
-    const loadVisible = () => {
-      if (loading || signal.aborted || generation !== this.generation) return;
-      const left = viewport.scrollLeft - this.width / 2,
-        right = left + this.width * 2;
-      const missing = ranges.find(
-        (r) =>
-          !failed.has(r.set.id) &&
-          r.end > left &&
-          r.x < right &&
-          r.rows.some(
-            (row) =>
-              row.x + row.size[0] > left &&
-              row.x < right &&
-              !this.pictures[row.display.pictures[0].id],
-          ),
-      );
-      if (!missing) return;
-      loading = true;
-      this.pending = this.pending
-        .catch(() => {})
-        .then(async () => {
-          signal.throwIfAborted();
-          await this.prepareGallery(missing.set.id, undefined, signal);
-          if (generation === this.generation) draw();
-        })
-        .catch((error) => {
-          failed.add(missing.set.id);
-          if (!signal.aborted && generation === this.generation) this.failure(error);
-        })
-        .finally(() => {
-          loading = false;
-          if (!signal.aborted) loadVisible();
+    const priorities = () => {
+      const left = viewport.scrollLeft,
+        right = left + this.width,
+        center = (left + right) / 2;
+      const visible = (row: GalleryRow) => row.x + row.size[0] > left && row.x < right;
+
+      return rows
+        .filter(
+          (row) =>
+            visible(row) ||
+            (row.x + row.size[0] > left - this.width / 2 && row.x < right + this.width / 2),
+        )
+        .sort(
+          (a, b) =>
+            Number(visible(b)) - Number(visible(a)) ||
+            Math.abs(a.x + a.size[0] / 2 - center) - Math.abs(b.x + b.size[0] / 2 - center),
+        );
+    };
+    const schedule = (delay = 0) => {
+      if (signal.aborted) return;
+      const at = performance.now() + delay;
+      if (loadTimer !== undefined && scheduledAt <= at) return;
+      clearTimeout(loadTimer);
+      scheduledAt = at;
+      loadTimer = setTimeout(() => {
+        loadTimer = undefined;
+        scheduledAt = Infinity;
+        pump();
+      }, delay);
+    };
+    const updateWanted = () => {
+      const candidates = priorities(),
+        next = new Set(candidates.map(idOf));
+      for (const id of next) if (!wanted.has(id)) failures.delete(id);
+      wanted = next;
+      this.galleryWanted = next;
+      for (const [id, controller] of active) if (!wanted.has(id)) controller.abort();
+      if (metadata && !metadata.ids.some((id) => wanted.has(id))) metadata.controller.abort();
+      return candidates;
+    };
+    const eligible = (row: GalleryRow) => {
+      const failure = failures.get(idOf(row));
+      return !failure || (failure.attempts < 2 && performance.now() >= failure.retryAt);
+    };
+    const failed = (ids: string[]) => {
+      for (const id of ids)
+        failures.set(id, {
+          attempts: (failures.get(id)?.attempts ?? 0) + 1,
+          retryAt: performance.now() + 600,
         });
+      draw();
     };
+    const pump = () => {
+      if (signal.aborted || generation !== this.generation) return;
+      const candidates = updateWanted();
+      // Cancellation can leave an already decoded bitmap in the shared cache.
+      // Reattach it after a direction reversal even if no new decode is needed.
+      if (candidates.some((row) => !row.drawn && ready(row))) draw();
+      // Prepare several same-size cards together, so they share bundle parsing
+      // and one operation/poll round-trip. Decode separately in viewport order.
+      if (!metadata) {
+        const missing = candidates.filter((row) => !prepared(row) && eligible(row));
+        const first = missing[0];
+        if (first) {
+          const size = previewSize(first);
+          const ids = [
+            ...new Set(
+              missing.filter((row) => row.set === first.set && previewSize(row) === size).map(idOf),
+            ),
+          ].slice(0, failures.has(idOf(first)) ? 1 : 4);
+          const task = { ids, controller: new AbortController() };
+          metadata = task;
+          loading(ids, '准备资源…');
+          void this.prepareGallery(
+            first.set,
+            ids,
+            true,
+            task.controller.signal,
+            false,
+            false,
+            size,
+            (state) => {
+              const transfer = state.transfers;
+              const text = transfer?.activeDownloads
+                ? `下载资源 ${(transfer.downloadedBytes / 1048576).toFixed(1)} MB\n${transferSpeed(transfer.bytesPerSecond)}`
+                : state.phase === 'download' || state.phase === 'verify'
+                  ? '校验资源…'
+                  : '准备图片…';
+              loading(ids, text);
+            },
+          )
+            .catch(() => {
+              if (!task.controller.signal.aborted && !signal.aborted) failed(ids);
+            })
+            .finally(() => {
+              if (metadata === task) metadata = undefined;
+              if (!signal.aborted) schedule();
+            });
+        }
+      }
+      for (const row of candidates) {
+        if (active.size >= 2) break;
+        const id = idOf(row);
+        if (active.has(id) || !prepared(row) || ready(row) || !eligible(row)) continue;
+        const controller = new AbortController();
+        active.set(id, controller);
+        loading([id], '显示图片…');
+        row.button.dataset.preparing = '';
+        void (async () => {
+          const taskSignal = controller.signal;
+          taskSignal.throwIfAborted();
+          const image = nativeImage(this.galleryPreviews[id].url, true);
+          const release = () => releaseCatalogImages(image);
+          taskSignal.addEventListener('abort', release, { once: true });
+          try {
+            await image.decode();
+            taskSignal.throwIfAborted();
+            failures.delete(id);
+            draw();
+          } finally {
+            taskSignal.removeEventListener('abort', release);
+            release();
+          }
+        })()
+          .catch(() => {
+            if (!controller.signal.aborted && !signal.aborted) failed([id]);
+          })
+          .finally(() => {
+            active.delete(id);
+            delete row.button.dataset.preparing;
+            if (!signal.aborted) schedule();
+          });
+      }
+      if (!active.size && !metadata) {
+        const retry = candidates
+          .map((row) => failures.get(idOf(row)))
+          .filter((f) => f && f.attempts < 2);
+        if (retry.length)
+          schedule(Math.max(0, Math.min(...retry.map((f) => f!.retryAt)) - performance.now()));
+      }
+    };
+    const retryPicture = (id: string) => {
+      failures.delete(id);
+      draw();
+      clearTimeout(loadTimer);
+      loadTimer = undefined;
+      schedule(0);
+    };
+    const loadVisible = () => {
+      updateWanted();
+      schedule();
+    };
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(loadTimer);
+        metadata?.controller.abort();
+        for (const controller of active.values()) controller.abort();
+        cancelAnimationFrame(titleFrame);
+      },
+      { once: true },
+    );
     const scroll = () => {
       if (!this.current(viewport)) return;
       this.state.horizontal = viewport.scrollLeft;
@@ -2862,6 +3296,7 @@ export class NativeCatalogView {
       );
       selectTitle(located);
       for (const c of columns) {
+        if (c.node.hidden) continue;
         const t =
           1 -
           Math.min(
@@ -2878,7 +3313,18 @@ export class NativeCatalogView {
       }
       loadVisible();
     };
-    viewport.onscroll = scroll;
+    let scrollFrame = 0;
+    viewport.onscroll = () => {
+      // The drag/physics callback already updated the card poses in this frame.
+      // Defer only external scrolling (keyboard, browser or restored position).
+      if (viewport.scrollLeft === this.state.horizontal) return;
+      if (!scrollFrame)
+        scrollFrame = requestAnimationFrame(() => {
+          scrollFrame = 0;
+          scroll();
+        });
+    };
+    signal.addEventListener('abort', () => cancelAnimationFrame(scrollFrame), { once: true });
     prefab.nodes[`${identity}/sub_title_mainline`].active = owner.id === 'mainLine';
     prefab.nodes[`${identity}/sub_title_other`].active = owner.id !== 'mainLine';
     const texts = {
@@ -2946,7 +3392,7 @@ export class NativeCatalogView {
       prefab = this.painter!.prefab(name),
       size: [number, number] = [this.width, this.height];
     const viewport = element('div', 'native-catalog-cg-image'),
-      image = nativeImage(file.url);
+      image = nativeImage(file.url, true);
     image.alt = display.name;
     image.draggable = false;
     viewport.append(image);
@@ -2964,6 +3410,34 @@ export class NativeCatalogView {
       ),
     );
     const position = sequence.findIndex((s) => s.display === display.id && s.picture === index);
+    const adjacent = sequence[position + (this.inspectForward ? 1 : -1)];
+    if (adjacent)
+      this.afterPaint.push(() => {
+        const controller = new AbortController();
+        this.galleryWarmController?.abort();
+        this.galleryWarmController = controller;
+        const timer = setTimeout(() => {
+          void (async () => {
+            const id = this.data!.galleries[adjacent.set].find((d) => d.id === adjacent.display)!
+              .pictures[adjacent.picture].id;
+            if (!this.pictures[id])
+              await this.prepareGallery(adjacent.set, [id], false, controller.signal, false, true);
+            controller.signal.throwIfAborted();
+            const image = nativeImage(this.pictures[id].url, true);
+            const release = () => releaseCatalogImages(image);
+            controller.signal.addEventListener('abort', release, { once: true });
+            try {
+              await image.decode();
+            } finally {
+              controller.signal.removeEventListener('abort', release);
+              release();
+            }
+          })().catch((error) => {
+            if (!controller.signal.aborted) console.warn('Gallery preload:', error);
+          });
+        }, 350);
+        controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+      });
     const change = (direction: number) => {
       if (this.navigationBusy || this.inspectorAnimating) return;
       const next = sequence[position + direction];
@@ -2980,9 +3454,11 @@ export class NativeCatalogView {
     ] as const) {
       if (!sequence[position + step]) continue;
       const path = `container/panel_ui/group_arrow/btn_${side}`;
-      this.toolbar.append(
-        this.authoredButton(name, path, '', step < 0 ? '上一张' : '下一张', () => change(step)),
+      const arrow = this.authoredButton(name, path, '', step < 0 ? '上一张' : '下一张', () =>
+        change(step),
       );
+      arrow.classList.add(`native-catalog-inspect-${step < 0 ? 'previous' : 'next'}`);
+      this.toolbar.append(arrow);
     }
     const toolbar = this.toolbar,
       caption = element('div', 'native-catalog-layer'),

@@ -39,6 +39,33 @@ impl Exporter {
         }
         let requests = wanted
             .iter()
+            .filter(|name| crate::ui::builtin::font(name).is_none())
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let mut result = wanted
+            .iter()
+            .filter_map(|name| {
+                crate::ui::builtin::font(name).map(|file| (name.clone(), format!("/media/{file}")))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if requests.is_empty() {
+            return Ok(result);
+        }
+        for (name, bytes) in self.client_fonts(&requests).await? {
+            result.insert(name, self.store.bytes(&bytes, "otf")?);
+        }
+        Ok(result)
+    }
+
+    pub async fn client_fonts(
+        &self,
+        wanted: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, Vec<u8>>> {
+        if wanted.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let requests = wanted
+            .iter()
             .map(|name| (128, name.clone()))
             .collect::<Vec<_>>();
         let locations = self.client.locate(&requests).await?;
@@ -64,7 +91,7 @@ impl Exporter {
                 "Official font name has different contents: {name}"
             );
             let bytes = contents.into_values().next().unwrap();
-            result.insert(name, self.store.bytes(&bytes, "otf")?);
+            result.insert(name, bytes);
         }
         Ok(result)
     }

@@ -113,7 +113,12 @@ impl Jobs {
         let entries = self.entries.lock().unwrap();
         entries
             .values()
-            .filter(|job| matches!(job.kind, Kind::Prepare | Kind::HomeMusic | Kind::Catalog))
+            .filter(|job| {
+                matches!(
+                    job.kind,
+                    Kind::Prepare | Kind::HomeMusic | Kind::Catalog | Kind::CatalogWarmup
+                )
+            })
             .map(|job| {
                 job.cancel();
                 job.id.clone()

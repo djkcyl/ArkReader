@@ -132,32 +132,36 @@ pub struct Metadata {
     pub chapter_entries: BTreeMap<String, ChapterEntry>,
 }
 impl Metadata {
+    const TABLES: [&'static str; 8] = [
+        "character_table",
+        "handbook_info_table",
+        "handbook_team_table",
+        "roguelike_topic_table",
+        "sandbox_perm_table",
+        "activity_table",
+        "stage_table",
+        "zone_table",
+    ];
+    pub fn cache_key(index: &Index) -> Result<String> {
+        let mut routes = Self::TABLES
+            .iter()
+            .map(|name| index.table_route(name))
+            .collect::<Result<Vec<_>>>()?;
+        routes.extend([&index.review.route, &index.entries.route]);
+        crate::artifacts::fingerprint(&(
+            index.resource_identity(&routes)?,
+            &index.review.sha256,
+            &index.entries.sha256,
+            index.stories.keys().collect::<Vec<_>>(),
+        ))
+    }
     pub async fn load(data: &Path, index: &Index, source: &Source) -> Result<Self> {
         let mut raw = BTreeMap::new();
-        for table in [
-            "character_table",
-            "handbook_info_table",
-            "handbook_team_table",
-            "roguelike_topic_table",
-            "sandbox_perm_table",
-            "activity_table",
-            "stage_table",
-            "zone_table",
-        ] {
-            let matches: Vec<_> = index
-                .routes
-                .iter()
-                .filter(|(key, _)| {
-                    key.strip_prefix("gamedata/excel/")
-                        .is_some_and(|key| index::table_name(key, table))
-                })
-                .map(|(_, route)| route)
-                .collect();
-            ensure!(
-                matches.len() == 1,
-                "Missing or ambiguous official table: {table}"
+        for table in Self::TABLES {
+            raw.insert(
+                table,
+                index::read_route(source, index.table_route(table)?).await?,
             );
-            raw.insert(table, index::read_route(source, matches[0]).await?);
         }
         let review = index::read_table(data, &index.review, source).await?;
         let entries = index::read_table(data, &index.entries, source).await?;

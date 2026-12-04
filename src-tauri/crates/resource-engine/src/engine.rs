@@ -18,6 +18,7 @@ use crate::{
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -56,11 +57,12 @@ pub struct Version {
     pub(crate) native_catalog: tokio::sync::OnceCell<Arc<crate::native_catalog::Catalog>>,
     pub(crate) chapter_music: tokio::sync::OnceCell<Arc<Vec<crate::chapter_music::Track>>>,
     pub(crate) download_bindings: OnceLock<crate::story_cache::Bindings>,
+    pub(crate) search: crate::search::Cache,
 }
 #[derive(Serialize, Deserialize)]
-struct StoredIndex {
+struct StoredIndex<T = Index> {
     sha256: String,
-    index: Index,
+    index: T,
 }
 
 pub struct Engine {
@@ -78,6 +80,7 @@ pub struct Engine {
     cancel: CancellationToken,
     version: RwLock<Option<Arc<Version>>>,
     update: Mutex<Update>,
+    update_check: Mutex<Option<CancellationToken>>,
     ready: AtomicBool,
     pub(crate) playing: AtomicBool,
     pub(crate) cache_store: Mutex<crate::story_cache::Store>,
@@ -109,6 +112,8 @@ impl Engine {
         let runtime = session.path().to_owned();
         let cancel = CancellationToken::new();
         let store = Arc::new(MediaStore::new(&runtime.join("media"))?);
+        #[cfg(not(feature = "interface-export"))]
+        crate::ui::builtin::install(&store)?;
         let artifacts = Arc::new(Artifacts::default());
         artifacts.bind(&store);
         let jobs = Jobs::new(cancel.clone());
@@ -129,6 +134,7 @@ impl Engine {
             cancel,
             version: RwLock::new(None),
             update: Mutex::new(Update::default()),
+            update_check: Mutex::new(None),
             ready: AtomicBool::new(false),
             playing: AtomicBool::new(false),
             cache_store,
@@ -217,6 +223,7 @@ impl Engine {
             !self.jobs.busy() && !self.playing.load(Ordering::Acquire),
             "请先结束播放和资源任务，再切换来源。"
         );
+        self.cancel_update_check();
         write_json(&self.data.join("resource-source.json"), &origin)?;
         self.ready.store(false, Ordering::Release);
         Ok(())
@@ -258,31 +265,93 @@ impl Engine {
         job.cancel();
         Ok(job.snapshot(false))
     }
-    fn cached_index(&self) -> Option<Index> {
+    fn cached_index(&self) -> Option<StoredIndex> {
         let raw = fs::read(self.data.join("index.json")).ok()?;
-        let record = serde_json::from_slice::<StoredIndex>(&raw).ok()?;
-        if record.index.format != 1 || artifacts::fingerprint(&record.index).ok()? != record.sha256
-        {
+        let record =
+            serde_json::from_slice::<StoredIndex<&serde_json::value::RawValue>>(&raw).ok()?;
+        if format!("{:x}", Sha256::digest(record.index.get().as_bytes())) != record.sha256 {
             return None;
         }
-        Some(record.index)
+        let index: Index = serde_json::from_str(record.index.get()).ok()?;
+        (index.format == 1).then_some(StoredIndex {
+            sha256: record.sha256,
+            index,
+        })
     }
 
     fn cached_manifest(&self) -> Option<Manifest> {
         let raw = fs::read(self.data.join("resource-manifest.json")).ok()?;
-        let (digest, manifest): (String, Manifest) = serde_json::from_slice(&raw).ok()?;
-        if artifacts::fingerprint(&manifest).ok()? != digest {
+        let (digest, manifest): (String, &serde_json::value::RawValue) =
+            serde_json::from_slice(&raw).ok()?;
+        if format!("{:x}", Sha256::digest(manifest.get().as_bytes())) != digest {
             return None;
         }
-        Some(manifest)
+        serde_json::from_str(manifest.get()).ok()
     }
 
-    async fn initialize(&self, job: Arc<Progress>) -> Result<Value> {
+    async fn initialize(self: &Arc<Self>, job: Arc<Progress>) -> Result<Value> {
+        self.cancel_update_check();
         self.ready.store(false, Ordering::Release);
         job.phase(Phase::Cache, "读取资源缓存…", 0, 1, "");
         let cached = self.cached_index();
+        let cached_digest = cached.as_ref().map(|record| record.sha256.clone());
+        let cached = cached.map(|record| Arc::new(record.index));
         let previous = self.cached_manifest();
         let origin = self.source_origin();
+        // A complete, verified local library can open without waiting for the
+        // source server. Missing/corrupt cached inputs still use the normal repair path.
+        if let Some(index) = cached.as_ref().filter(|index| {
+            job.automatic
+                && index.generator == crate::RESOURCE_REVISION
+                && index.source.origin == origin
+                && previous.as_ref().is_none_or(|m| {
+                    m.origin == origin
+                        && m.version == index.source.version
+                        && m.client_version == index.source.client_version
+                        && m.entries == index.source.entries
+                })
+        }) {
+            if let Ok(mut version) = self
+                .build_version(index.source.clone(), Some(index), false, &job)
+                .await
+            {
+                crate::error::checkpoint(&job.cancel)?;
+                if version.archive_error.is_none() {
+                    version.source = version
+                        .source
+                        .allow_downloads(version.index.source.clone())?;
+                    version.client = version.client.allow_downloads();
+                    if version.archives.is_some() {
+                        version.archives = Some(crate::archives::Archive::new(
+                            self.data.clone(),
+                            self.runtime.join("history"),
+                            true,
+                        ));
+                    }
+                    self.store.pin(&version.base.files);
+                    let mut update = Update {
+                        state: "checking".into(),
+                        current_version: Some(version.index.source.version.clone()),
+                        client_version: Some(version.index.source.client_version.clone()),
+                        message: "正在使用已校验的资料库，后台检查资源更新。".into(),
+                        ..Default::default()
+                    };
+                    update.warning = updates::warning(
+                        &version.index.source.version,
+                        &version.index.source.client_version,
+                        &update.baseline,
+                    );
+                    let version = Arc::new(version);
+                    *self.version.write().await = Some(version.clone());
+                    *self.update.lock().unwrap() = update;
+                    self.ready.store(true, Ordering::Release);
+                    job.phase(Phase::Ready, "目录已就绪", 1, 1, "");
+                    self.check_updates_in_background(version);
+                    return self.status().await;
+                }
+            }
+            crate::error::checkpoint(&job.cancel)?;
+        }
         job.phase(
             Phase::Connect,
             format!("检查{}资源版本…", origin.name()),
@@ -291,7 +360,9 @@ impl Engine {
             "",
         );
         let official = match origin {
-            Origin::Official => source::official(Duration::from_secs(20), &job.cancel).await,
+            Origin::Official => {
+                source::official(Duration::from_secs(20), &job.cancel, previous.as_ref()).await
+            }
             Origin::Prts => {
                 crate::prts::latest(Duration::from_secs(30), &job.cancel, previous.as_ref()).await
             }
@@ -377,13 +448,16 @@ impl Engine {
             .into();
             update.message = format!("已检查{}资源，当前为该来源最新版本。", origin.name());
         }
-        write_json(
-            &self.data.join("index.json"),
-            &StoredIndex {
-                sha256: artifacts::fingerprint(version.index.as_ref())?,
-                index: version.index.as_ref().clone(),
-            },
-        )?;
+        let digest = artifacts::fingerprint(version.index.as_ref())?;
+        if cached_digest.as_ref() != Some(&digest) {
+            write_json(
+                &self.data.join("index.json"),
+                &StoredIndex {
+                    sha256: digest,
+                    index: version.index.as_ref(),
+                },
+            )?;
+        }
         self.store.pin(&version.base.files);
         *self.version.write().await = Some(Arc::new(version));
         *self.update.lock().unwrap() = update;
@@ -392,10 +466,77 @@ impl Engine {
         self.status().await
     }
 
+    fn cancel_update_check(&self) {
+        if let Some(cancel) = self.update_check.lock().unwrap().take() {
+            cancel.cancel();
+        }
+    }
+
+    fn check_updates_in_background(self: &Arc<Self>, version: Arc<Version>) {
+        let cancel = self.cancel.child_token();
+        *self.update_check.lock().unwrap() = Some(cancel.clone());
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let source = &version.index.source;
+            let result = match source.origin {
+                Origin::Official => {
+                    source::official(Duration::from_secs(20), &cancel, Some(source)).await
+                }
+                Origin::Prts => {
+                    crate::prts::latest(Duration::from_secs(30), &cancel, Some(source)).await
+                }
+            }
+            .and_then(Manifest::normalize_bundle_names);
+            let check = engine.update_check.lock().unwrap();
+            if check.is_none() || cancel.is_cancelled() {
+                return;
+            }
+            let mut update = engine.update.lock().unwrap();
+            update.checked_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |t| t.as_secs_f64());
+            match result {
+                Ok(manifest) => {
+                    update.official_version = Some(manifest.version.clone());
+                    update.official_client_version = Some(manifest.client_version.clone());
+                    let changed = manifest.version != source.version
+                        || manifest.client_version != source.client_version
+                        || manifest.entries != source.entries;
+                    if !crate::base_resources::supports_bundle_names(&manifest) {
+                        update.state = "unsupported".into();
+                        update.warning = "新资源的包名格式尚未适配，继续使用当前资料库。".into();
+                    } else if changed {
+                        let saved = artifacts::fingerprint(&manifest).and_then(|hash| {
+                            write_json(
+                                &engine.data.join("resource-manifest.json"),
+                                &(hash, &manifest),
+                            )
+                        });
+                        if let Err(error) = saved {
+                            update.error = Some(error.to_string());
+                        }
+                        update.state = "available".into();
+                        update.message =
+                            "发现新资源，可在资源来源处重新加载；下次启动也会更新。".into();
+                    } else {
+                        update.state = "latest".into();
+                        update.message =
+                            format!("已检查{}资源，当前为该来源最新版本。", source.origin.name());
+                    }
+                }
+                Err(error) => {
+                    update.state = "offline".into();
+                    update.error = Some(format!("{error:#}"));
+                    update.message = "暂未取得最新版本，继续使用已校验的资料库。".into();
+                }
+            }
+        });
+    }
+
     async fn build_version(
         &self,
         manifest: Manifest,
-        cached: Option<&Index>,
+        cached: Option<&Arc<Index>>,
         online: bool,
         job: &Arc<Progress>,
     ) -> Result<Version> {
@@ -416,16 +557,20 @@ impl Engine {
                 })
         });
         job.phase(Phase::Index, "读取剧情索引…", 0, 1, "");
-        let mut index = if same {
+        let index = if same && cached.unwrap().source == manifest {
             cached.unwrap().clone()
         } else {
-            index::build(&self.data, &source, |name| {
-                job.phase(Phase::Index, "读取剧情索引…", 0, 1, name)
-            })
-            .await?
+            let mut index = if same {
+                cached.unwrap().as_ref().clone()
+            } else {
+                index::build(&self.data, &source, |name| {
+                    job.phase(Phase::Index, "读取剧情索引…", 0, 1, name)
+                })
+                .await?
+            };
+            index.source = manifest;
+            Arc::new(index)
         };
-        index.source = manifest;
-        let index = Arc::new(index);
         job.phase(Phase::BasePlan, "读取常用资源缓存…", 0, 1, "");
         let client = ClientAssets::open_mode(
             &self.data,
@@ -435,37 +580,57 @@ impl Engine {
         )
         .await?
         .with_progress(job.clone());
-        let key = artifacts::fingerprint(&(
-            crate::RESOURCE_REVISION,
-            &index.source.platform,
-            index
-                .source
-                .entries
-                .iter()
-                .map(|(name, e)| (name, e.content_identity()))
-                .collect::<BTreeMap<_, _>>(),
-            &index.routing.sha256,
-            &client.identity.manifest_sha256,
-        ))?;
-        let artifacts = self.artifacts.clone();
-        let lookup = key.clone();
-        let cancel = job.cancel.clone();
-        let saved =
-            crate::runtime::blocking(move || artifacts.restore("base", &lookup, &cancel)).await??;
-        job.extra("baseCacheHit", json!(saved.is_some()));
-        let mut base: Base = if let Some(saved) = saved {
-            job.phase(Phase::BaseVerify, "常用资源已就绪", 1, 1, "界面与目录");
-            serde_json::from_value(saved)?
-        } else {
-            let base = self.prepare_base(&index, &source, &client, job).await?;
-            let artifacts = self.artifacts.clone();
-            let cancel = job.cancel.clone();
-            let metadata = serde_json::to_value(&base)?;
-            let key = key.clone();
-            crate::runtime::blocking(move || artifacts.store("base", &key, metadata, &cancel))
-                .await??;
-            base
+        let prepare_fonts = async {
+            #[cfg(not(feature = "interface-export"))]
+            crate::ui::fonts::prepare(
+                &Exporter {
+                    source: source.clone(),
+                    index: index.clone(),
+                    client: client.clone(),
+                    store: self.store.clone(),
+                },
+                job,
+            )
+            .await?;
+            Ok::<_, anyhow::Error>(())
         };
+        let prepare_base = async {
+            let key = artifacts::fingerprint(&(
+                crate::RESOURCE_REVISION,
+                &index.source.platform,
+                index
+                    .source
+                    .entries
+                    .iter()
+                    .map(|(name, e)| (name, e.content_identity()))
+                    .collect::<BTreeMap<_, _>>(),
+                &index.routing.sha256,
+                &client.identity.manifest_sha256,
+                &crate::ui::builtin::MANIFEST.sha256,
+            ))?;
+            let artifacts = self.artifacts.clone();
+            let lookup = key.clone();
+            let cancel = job.cancel.clone();
+            let saved =
+                crate::runtime::blocking(move || artifacts.restore("base", &lookup, &cancel))
+                    .await??;
+            job.extra("baseCacheHit", json!(saved.is_some()));
+            let base: Base = if let Some(saved) = saved {
+                job.phase(Phase::BaseVerify, "常用资源已就绪", 1, 1, "界面与目录");
+                serde_json::from_value(saved)?
+            } else {
+                let base = self.prepare_base(&index, &source, &client, job).await?;
+                let artifacts = self.artifacts.clone();
+                let cancel = job.cancel.clone();
+                let metadata = serde_json::to_value(&base)?;
+                let key = key.clone();
+                crate::runtime::blocking(move || artifacts.store("base", &key, metadata, &cancel))
+                    .await??;
+                base
+            };
+            Ok::<_, anyhow::Error>((key, base))
+        };
+        let ((), (key, mut base)) = tokio::try_join!(prepare_fonts, prepare_base)?;
         base.catalog.version = index.source.version.clone();
         for (file, profile) in [
             ("native-filter-profile.json", &mut base.filters),
@@ -503,6 +668,7 @@ impl Engine {
             archives,
             archive_error,
             native_catalog: tokio::sync::OnceCell::new(),
+            search: Default::default(),
             chapter_music: tokio::sync::OnceCell::new(),
             download_bindings: OnceLock::new(),
         })
@@ -531,8 +697,9 @@ impl Engine {
             "baseResources":{"ready":self.is_ready(),"bundleCount":current.map_or(0,|v|v.base.bundles.len()),"coverCount":current.map_or(0,|v|v.base.covers.len())},
             "setupPaused":self.data.join("setup-paused").exists(),
             "startupSkinReady":self.store.contains("native-judge-dialog-bg.png")
-                && self.store.contains("native-setting-action.png"),
+                && self.store.contains("native-setting-action.png") && crate::ui::fonts::ready(&self.store),
             "cursorReady":self.store.contains("native-cursor.json"),
+            "interfaceExport":cfg!(feature = "interface-export"),
             "resourceUpdate":self.update.lock().unwrap().clone()
         }))
     }

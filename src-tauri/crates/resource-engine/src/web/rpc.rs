@@ -101,6 +101,18 @@ pub unsafe extern "C" fn ark_request(id: u32, data: *const u8, length: usize) {
                     .map(|(k, v)| Ok((k.to_string(), v.to_str()?.to_owned())))
                     .collect::<Result<BTreeMap<_, _>>>()?;
                 if message.stream {
+                    // Pixel images are already materialized. Sending every 64 KiB
+                    // through a separate credit/timer round trip dominates their
+                    // decode time. Keep the two-credit bound, with 1 MiB chunks;
+                    // audio and video retain their small streaming buffers.
+                    let chunk_size = if headers
+                        .get("content-type")
+                        .is_some_and(|mime| mime == "application/x-ark-rgba")
+                    {
+                        1024 * 1024
+                    } else {
+                        65536
+                    };
                     let encoded = serde_json::to_vec(&headers)?;
                     unsafe {
                         ark_stream_begin(
@@ -113,7 +125,7 @@ pub unsafe extern "C" fn ark_request(id: u32, data: *const u8, length: usize) {
                     let mut body = body;
                     while let Some(frame) = body.frame().await {
                         if let Ok(bytes) = frame?.into_data() {
-                            for chunk in bytes.chunks(65536) {
+                            for chunk in bytes.chunks(chunk_size) {
                                 loop {
                                     let credit = unsafe { ark_stream_ready(id) };
                                     if credit < 0 {

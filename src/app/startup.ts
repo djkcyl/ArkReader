@@ -4,14 +4,13 @@ import { mountWindowChrome } from './window-chrome';
 import { resourceLabel, transferSpeed } from './transfer-labels';
 import type { TransferSummary } from './resource-api';
 import { prtsCursor } from './prts-cursor';
-import { musicSettings, saveMusicSettings, prepareStartupMusic } from './home-music-source';
-import { preloadStartupMusic, clearStartupMusic } from './home-music-boot';
 import { mountMobilePlatform } from './mobile';
 import { isMobile, isWeb } from './platform';
 import './mobile.css';
 import './text-selection.css';
 import { prepareStartupUi } from './startup-ui';
 import { initialSetup } from './initial-setup';
+import type { UiPreloadProgress } from './ui-resources';
 
 mountMobilePlatform();
 const footerLabel = document.querySelector('#startup-root > footer')?.firstChild;
@@ -47,8 +46,9 @@ let timer: ReturnType<typeof setTimeout> | undefined,
   generation = 0,
   progress = 0,
   entered = false;
-let musicAbort: AbortController | undefined,
-  preparingMusic = false;
+let uiAbort: AbortController | undefined;
+let uiPreparation: Promise<void> | undefined;
+let uiProgress: UiPreloadProgress | undefined;
 let sourceMounted = false;
 const cursor = prtsCursor();
 const versionNote = document.createElement('p');
@@ -67,7 +67,6 @@ window.startupError = (message) => {
   $('retry').hidden = false;
   $('retry').textContent = '重试';
   $('cancel').hidden = true;
-  $('skip-music').hidden = !preparingMusic;
 };
 function render(value: Progress) {
   versionNote.textContent = value.versionNotice ?? '';
@@ -149,6 +148,8 @@ async function poll(run = generation) {
       mountResourceSource(document.querySelector('.startup-loading')!);
     }
     if (!render(value)) return;
+    // Packaged controls can load while the source's catalog is being checked.
+    if (value.skinReady) prepareEntryUi(run);
     if (value.resourcesReady) {
       if (!entered) {
         entered = true;
@@ -161,10 +162,35 @@ async function poll(run = generation) {
     if (run === generation) window.startupError(error);
   }
 }
+function renderEntryUi(value: UiPreloadProgress) {
+  progress = Math.max(progress, 0.8 + 0.19 * (value.total ? value.done / value.total : 0));
+  $<HTMLProgressElement>('startup-progress').value = progress;
+  $('percent').textContent = `${Math.floor(progress * 100)}%`;
+  $('current-resource').textContent = resourceLabel(value.resource);
+  $('transfer-detail').textContent = `目录界面 ${value.done} / ${value.total}`;
+  $('transfer-speed').textContent = '载入内存，后续页面复用';
+  document.querySelectorAll('#startup-steps li').forEach((el, i) => {
+    el.classList.toggle('active', i === 4);
+    el.classList.toggle('done', i < 4);
+  });
+}
+function prepareEntryUi(run: number) {
+  if (!uiPreparation) {
+    const controller = new AbortController();
+    uiAbort = controller;
+    uiPreparation = prepareStartupUi(controller.signal, (value) => {
+      if (run !== generation || controller.signal.aborted) return;
+      uiProgress = value;
+      if (entered) renderEntryUi(value);
+    });
+    // Entry awaits the same task and reports failures on the startup screen.
+    void uiPreparation.catch(() => {});
+  }
+  return uiPreparation;
+}
 async function enterLibrary(run: number) {
-  const controller = new AbortController();
-  musicAbort = controller;
-  preparingMusic = false;
+  const preparation = prepareEntryUi(run);
+  const controller = uiAbort!;
   const began = performance.now(),
     elapsed = Number.parseFloat($('elapsed').textContent ?? '') || 0;
   const ticker = setInterval(() => {
@@ -172,67 +198,15 @@ async function enterLibrary(run: number) {
   }, 250);
   $('cancel').hidden = false;
   $<HTMLButtonElement>('cancel').disabled = false;
-  $('skip-music').hidden = true;
-  $('status').textContent = '预载共用界面…';
+  $('status').textContent = '准备目录界面…';
   try {
-    await prepareStartupUi(controller.signal, (value) => {
-      if (run !== generation || controller.signal.aborted) return;
-      progress = Math.max(progress, 0.8 + 0.13 * (value.total ? value.done / value.total : 0));
-      $<HTMLProgressElement>('startup-progress').value = progress;
-      $('percent').textContent = `${Math.floor(progress * 100)}%`;
-      $('current-resource').textContent = resourceLabel(value.resource);
-      $('transfer-detail').textContent = `共用界面 ${value.done} / ${value.total}`;
-      $('transfer-speed').textContent = '载入内存，后续页面复用';
-      document.querySelectorAll('#startup-steps li').forEach((el, i) => {
-        el.classList.toggle('active', i === 4);
-        el.classList.toggle('done', i < 4);
-      });
-    });
+    if (uiProgress) renderEntryUi(uiProgress);
+    await preparation;
     if (run !== generation || controller.signal.aborted) return;
-    preparingMusic = musicSettings().enabled;
-    $('skip-music').hidden = !preparingMusic;
-    if (preparingMusic) {
-      $('status').textContent = '准备主页音乐…';
-      $('current-resource').textContent = '读取已选曲目';
-      $('transfer-detail').textContent = '';
-      $('transfer-speed').textContent = '';
-      document.querySelectorAll('#startup-steps li').forEach((el, i) => {
-        el.classList.toggle('active', i === 5);
-        el.classList.toggle('done', i < 5);
-      });
-    }
-    const payload = await prepareStartupMusic(controller.signal, (value) => {
-      if (run !== generation || controller.signal.aborted) return;
-      progress = Math.max(progress, 0.93 + 0.05 * (value.overallProgress ?? 0));
-      $<HTMLProgressElement>('startup-progress').value = progress;
-      $('percent').textContent = `${Math.floor(progress * 100)}%`;
-      $('status').textContent = value.message;
-      $('current-resource').textContent = value.resource ?? '';
-      const t = value.transfers;
-      $('transfer-detail').textContent = t?.totalFiles
-        ? `资源 ${t.readyFiles}/${t.totalFiles}`
-        : '';
-      $('transfer-speed').textContent = t?.activeDownloads ? transferSpeed(t.bytesPerSecond) : '';
-    });
-    if (run !== generation || controller.signal.aborted) return;
-    if (payload.pack) {
-      $('status').textContent = '准备音乐播放…';
-      $('current-resource').textContent = payload.pack.name;
-    }
-    await preloadStartupMusic(payload, controller.signal, (done, total) => {
-      progress = Math.max(progress, 0.98 + 0.015 * (total ? done / total : 1));
-      $<HTMLProgressElement>('startup-progress').value = progress;
-      $('percent').textContent = `${Math.floor(progress * 100)}%`;
-    });
-    if (run !== generation || controller.signal.aborted) {
-      clearStartupMusic();
-      return;
-    }
     progress = 0.995;
     $<HTMLProgressElement>('startup-progress').value = progress;
     $('percent').textContent = '99%';
     $('status').textContent = '打开剧情库…';
-    $('skip-music').hidden = true;
     $('cancel').hidden = true;
     await invoke('app_startup_ready');
   } catch (error) {
@@ -246,15 +220,14 @@ async function enterLibrary(run: number) {
   }
 }
 async function retryStartup() {
-  musicAbort?.abort();
-  clearStartupMusic();
-  preparingMusic = false;
+  uiAbort?.abort();
+  uiPreparation = undefined;
+  uiProgress = undefined;
   const run = ++generation;
   clearTimeout(timer);
   progress = 0;
   entered = false;
   $('retry').hidden = true;
-  $('skip-music').hidden = true;
   $('startup-details').hidden = true;
   document.body.dataset.state = 'loading';
   $('startup-heading').textContent = '继续准备剧情档案';
@@ -268,15 +241,9 @@ async function retryStartup() {
 $('retry').onclick = () => void retryStartup();
 const sourceChanged = () => void retryStartup();
 document.addEventListener('arkreader-resource-source-changed', sourceChanged);
-$('skip-music').onclick = () => {
-  saveMusicSettings({ ...musicSettings(), enabled: false });
-  void retryStartup();
-};
 $('cancel').onclick = async () => {
   const clientPreparing = entered;
-  musicAbort?.abort();
-  clearStartupMusic();
-  preparingMusic = false;
+  uiAbort?.abort();
   entered = false;
   const run = ++generation;
   clearTimeout(timer);
@@ -300,15 +267,14 @@ $('cancel').onclick = async () => {
   }
 };
 $('quit').onclick = () => void invoke('app_quit').catch(window.startupError);
-document.addEventListener('arkreader-before-close', () => musicAbort?.abort());
+document.addEventListener('arkreader-before-close', () => uiAbort?.abort());
 window.addEventListener('pagehide', () => {
-  musicAbort?.abort();
-  clearStartupMusic();
+  uiAbort?.abort();
 });
 document.addEventListener('arkreader-startup-finished', () => {
   document.removeEventListener('arkreader-resource-source-changed', sourceChanged);
   clearTimeout(timer);
-  musicAbort = undefined;
+  uiAbort = undefined;
   disposeChrome();
   disposeChrome = () => {};
   versionNote.remove();
@@ -326,7 +292,6 @@ window.addEventListener('arkreader-open-main', (event) => {
   } else history.replaceState(null, '', `/?boot=${epoch}&v=${encodeURIComponent(version)}`);
   document.dispatchEvent(new CustomEvent('arkreader-main-loading', { detail: { epoch } }));
   void import('../main').catch((error) => {
-    clearStartupMusic();
     void invoke('app_ui_failed', { message: String(error), epoch });
   });
 });

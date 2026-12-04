@@ -1,4 +1,5 @@
 import { sharedMediaUrls } from '../player/resource-urls';
+import { builtinMediaUrl } from './builtin-interface';
 
 interface Entry<T> {
   controller: AbortController;
@@ -67,7 +68,12 @@ export function sharedUiTask<T>(
   });
 }
 async function response(file: string, signal: AbortSignal) {
-  const r = await fetch(file.startsWith('/') || file.startsWith('http') ? file : '/media/' + file, {
+  const url = file.startsWith('/media/')
+    ? builtinMediaUrl(nameOf(file))
+    : file.startsWith('/') || file.startsWith('http')
+      ? file
+      : builtinMediaUrl(file);
+  const r = await fetch(url, {
     signal,
   });
   if (!r.ok) throw Error('共用界面资源读取失败：' + file);
@@ -122,9 +128,9 @@ export function sharedUiFont(
   return sharedUiTask(
     'font:' + family + ':' + nameOf(file),
     async (signal) => {
-      const bytes =
-        fontBytes.get(nameOf(file)) ?? (await (await response(file, signal)).arrayBuffer());
+      const bytes = await sharedUiFontBytes(file, signal);
       signal.throwIfAborted();
+      fontBytes.set(nameOf(file), bytes);
       const font = await new FontFace(family, bytes).load();
       signal.throwIfAborted();
       document.fonts.add(font);
@@ -133,6 +139,30 @@ export function sharedUiFont(
     },
     signal,
   );
+}
+export function sharedUiFontBytes(file: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const name = nameOf(file);
+  return sharedUiTask(
+    'font-bytes:' + name,
+    async (taskSignal) => {
+      const bytes = fontBytes.get(name) ?? (await (await response(file, taskSignal)).arrayBuffer());
+      taskSignal.throwIfAborted();
+      fontBytes.set(name, bytes);
+      return bytes;
+    },
+    signal,
+  );
+}
+export async function sharedCatalogFont(file: string, signal?: AbortSignal) {
+  const name = nameOf(file);
+  const family =
+    name === 'native-dialog.ttf'
+      ? 'ArkNative'
+      : name === 'native-reader-auto.ttf'
+        ? 'ArkReaderAuto'
+        : 'ArkCatalog_' + name.replace(/[^a-zA-Z0-9]/g, '_');
+  const font = await sharedUiFont(family, file, signal);
+  return { family: font.family, bytes: await sharedUiFontBytes(file, signal) };
 }
 export function commonUiFont(family: string, url: string): FontFace | undefined {
   return nameOf(url) === 'native-dialog.ttf' ? fonts.get(family) : undefined;
@@ -176,6 +206,7 @@ export interface UiPreloadProgress {
 export async function preloadCommonUi(
   signal: AbortSignal,
   progress: (p: UiPreloadProgress) => void,
+  background = false,
 ) {
   const manifest = (await (await response('/api/ui-resources', signal)).json()) as {
     identity: string;
@@ -200,22 +231,14 @@ export async function preloadCommonUi(
     done = 0;
   progress({ done, total: assets.length, resource: '共用界面资源' });
   await Promise.all(
-    Array.from({ length: 4 }, async () => {
+    Array.from({ length: background ? 1 : 4 }, async () => {
       while (next < assets.length) {
+        if (background) await new Promise((resolve) => setTimeout(resolve, 16));
         signal.throwIfAborted();
         const item = assets[next++];
         if (item.kind === 'image') await sharedUiImage(item.url, signal);
         else if (item.kind === 'json') await sharedUiJson(item.url, signal);
-        else
-          await sharedUiTask(
-            'font-bytes:' + item.name,
-            async (taskSignal) => {
-              const bytes = await (await response(item.url, taskSignal)).arrayBuffer();
-              taskSignal.throwIfAborted();
-              fontBytes.set(item.name, bytes);
-            },
-            signal,
-          );
+        else await sharedUiFontBytes(item.url, signal);
         signal.throwIfAborted();
         if (run !== generation) throw new DOMException('界面版本已改变', 'AbortError');
         progress({ done: ++done, total: assets.length, resource: item.name });
@@ -225,5 +248,3 @@ export async function preloadCommonUi(
   await sharedUiFont('ArkNative', 'native-dialog.ttf', signal);
 }
 if (typeof window !== 'undefined') window.addEventListener('pagehide', clearCommonUi);
-if (typeof document !== 'undefined')
-  document.addEventListener('arkreader-resource-source-changed', clearCommonUi);

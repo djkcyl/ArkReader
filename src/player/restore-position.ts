@@ -6,6 +6,7 @@ export interface PlaybackTarget {
   position?: PlaybackPosition;
   percent?: number;
   commandIndex?: number;
+  searchScript?: string;
   review?: boolean;
 }
 export class RestoringVideo implements VideoPort {

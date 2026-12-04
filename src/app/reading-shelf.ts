@@ -125,7 +125,12 @@ export class ReadingShelf {
       else return;
       event.preventDefault();
       this.show(tabs[next]);
-      this.tablist.querySelector<HTMLButtonElement>(`[data-shelf="${tabs[next]}"]`)!.focus();
+      const selected = this.tablist.querySelector<HTMLButtonElement>(
+        `[data-shelf="${tabs[next]}"]`,
+      )!;
+      selected.focus();
+      if (next !== current && event.isTrusted)
+        selected.dispatchEvent(new Event('native-ui-activate', { bubbles: true }));
     };
     intro.append(this.tablist, this.root);
     document.addEventListener('arkreader-show-catalog', () => this.show('catalog'));

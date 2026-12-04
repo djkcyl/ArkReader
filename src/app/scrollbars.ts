@@ -193,7 +193,7 @@ export function mountScrollbars(): void {
     serial = 0,
     host: Element = document.body;
   const own = (node: Node) =>
-    node instanceof Element && !!node.closest('#app-scrollbars,#prts-cursor');
+    node instanceof Element && !!node.closest('#app-scrollbars,#prts-cursor,.native-catalog-host');
   const request = () => {
     if (!frame) frame = requestAnimationFrame(update);
   };
@@ -387,7 +387,13 @@ export function mountScrollbars(): void {
     });
     request();
   };
-  document.addEventListener('scroll', request, { capture: true, passive: true });
+  document.addEventListener(
+    'scroll',
+    (event) => {
+      if (!own(event.target as Node)) request();
+    },
+    { capture: true, passive: true },
+  );
   document.addEventListener(
     'toggle',
     (event) => {

@@ -27,7 +27,6 @@ import {
   type MusicPack,
   type MusicSettings,
 } from './home-music-source';
-import type { PreparedStartupMusic } from './home-music-boot';
 interface Pending {
   id: string;
   abort: AbortController;
@@ -73,7 +72,7 @@ export class HomeMusic {
   private panel = document.createElement(
     typeof HTMLElement.prototype.showPopover === 'function' ? 'section' : 'dialog',
   );
-  constructor(header: HTMLElement, prepared?: PreparedStartupMusic) {
+  constructor(header: HTMLElement) {
     const settings = musicSettings();
     this.enabled = settings.enabled;
     this.volume = audioLevels.get('theme') / 100;
@@ -195,6 +194,10 @@ export class HomeMusic {
       if (event.key !== 'Escape' || !this.popup?.visible) return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      if (event.isTrusted)
+        this.el('home-music-close').dispatchEvent(
+          new Event('native-ui-activate', { bubbles: true }),
+        );
       close();
       this.button.focus({ preventScroll: true });
     };
@@ -292,14 +295,6 @@ export class HomeMusic {
           })
           .catch((error) => console.warn(error));
       void syncWindow();
-    }
-    if (prepared?.catalog) this.catalog = prepared.catalog;
-    if (prepared?.audio && prepared.pack && this.enabled) {
-      prepared.audio.music(prepared.pack.intro, prepared.pack.loop, prepared.pack.volume, 0.025, 0);
-      this.current = { id: prepared.pack.id, audio: prepared.audio, pack: prepared.pack };
-    } else if (prepared?.audio) {
-      void prepared.audio.close();
-      releasePreparedResources(prepared.pack);
     }
     if (this.catalog) {
       this.renderTracks();

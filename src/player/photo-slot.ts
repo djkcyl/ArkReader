@@ -12,10 +12,10 @@ export class PhotoSlotRenderer {
   ) {}
 
   static async load(signal?: AbortSignal): Promise<PhotoSlotRenderer> {
-    async function read(name: string) {
-      return loadImage(playerMediaUrl('native-photo-' + name + '.png'), signal);
-    }
-    const [frame, dim] = await Promise.all([read('frame'), read('dim')]);
+    const [frame, dim] = await Promise.all([
+      loadImage(playerMediaUrl('native-photo-frame.png'), signal),
+      loadImage(playerMediaUrl('native-photo-dim.png'), signal),
+    ]);
     signal?.throwIfAborted();
     return new PhotoSlotRenderer(frame, dim);
   }

@@ -13,6 +13,8 @@ export function catalogScroll(
   enabled: () => boolean = () => true,
   surfaces: HTMLElement[] = [viewport],
   settings: ScrollSettings = {},
+  dimensions?: () => { viewport: number; content: number },
+  changed?: () => void,
 ): { scrollTo: (position: number, duration?: number, ease?: number) => void } {
   const motion = new ReaderScroll(settings);
   viewport.classList.add('native-catalog-scroll');
@@ -43,6 +45,12 @@ export function catalogScroll(
         : event.clientY;
   const read = () => (axis === 'x' ? viewport.scrollLeft : viewport.scrollTop);
   const measure = () => {
+    if (dimensions) {
+      const size = dimensions();
+      motion.viewport = size.viewport;
+      motion.extent = Math.max(0, size.content - size.viewport);
+      return;
+    }
     viewport.style.setProperty('--catalog-scroll-offset', '0px');
     motion.viewport = axis === 'x' ? viewport.clientWidth : viewport.clientHeight;
     motion.extent = Math.max(
@@ -52,11 +60,14 @@ export function catalogScroll(
     viewport.style.setProperty('--catalog-scroll-offset', `${over}px`);
   };
   const draw = () => {
+    const oldPosition = applied,
+      oldOver = over;
     if (axis === 'x') viewport.scrollLeft = motion.bounded;
     else viewport.scrollTop = motion.bounded;
     applied = read();
     over = applied - motion.position;
     viewport.style.setProperty('--catalog-scroll-offset', `${over}px`);
+    if (applied !== oldPosition || over !== oldOver) changed?.();
   };
   viewport.style.setProperty(
     '--catalog-scroll-x',
@@ -255,7 +266,7 @@ export function catalogScroll(
 /** The original CG inspector uses a fit scale of 1 and a maximum zoom of 3. */
 export function catalogImageZoom(
   viewport: HTMLElement,
-  image: HTMLImageElement,
+  image: HTMLElement,
   width: number,
   height: number,
   stageWidth: number,

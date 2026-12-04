@@ -502,6 +502,7 @@ export class AnimatedKVRenderer {
   readonly canvas = document.createElement('canvas');
   readonly gl: WebGL2RenderingContext;
   private programs: Record<string, WebGLProgram> = {};
+  private uniforms = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>();
   private textures = new Map<string, WebGLTexture>();
   releaseTexture(key: string): void {
     const texture = this.textures.get(key);
@@ -710,7 +711,12 @@ export class AnimatedKVRenderer {
     const g = this.gl,
       p = this.programs[material?.shader ?? 'plain'];
     g.useProgram(p);
-    const loc = (s: string) => g.getUniformLocation(p, s);
+    let uniforms = this.uniforms.get(p);
+    if (!uniforms) this.uniforms.set(p, (uniforms = new Map()));
+    const loc = (s: string) => {
+      if (!uniforms.has(s)) uniforms.set(s, g.getUniformLocation(p, s));
+      return uniforms.get(s)!;
+    };
     const stencil = material?.stencil;
     if (stencil) {
       const compare: Record<number, number> = { 8: g.ALWAYS, 3: g.EQUAL, 6: g.NOTEQUAL },
@@ -816,8 +822,8 @@ export class AnimatedKVRenderer {
     const g = this.gl,
       w = context.canvas.width,
       h = context.canvas.height;
-    this.canvas.width = w;
-    this.canvas.height = h;
+    if (this.canvas.width !== w) this.canvas.width = w;
+    if (this.canvas.height !== h) this.canvas.height = h;
     g.viewport(0, 0, w, h);
     g.stencilMask(255);
     g.clearStencil(0);
@@ -840,6 +846,32 @@ export class AnimatedKVRenderer {
       this.background,
       time,
     );
+    this.drawEffect(kv, time, context.getTransform());
+    context.save();
+    context.resetTransform();
+    if (this.transparent) context.globalCompositeOperation = 'copy';
+    context.drawImage(this.canvas, 0, 0);
+    context.restore();
+  }
+  /** Standalone UI effects can stay on the GPU. Compose all profiles in one
+   * transparent layer without uploading/copying the whole screen per profile. */
+  drawLayer(effects: AnimatedKV[], time: number, transform: DOMMatrix): void {
+    const g = this.gl;
+    g.viewport(0, 0, this.canvas.width, this.canvas.height);
+    g.colorMask(true, true, true, true);
+    g.stencilMask(255);
+    g.clearColor(0, 0, 0, 0);
+    g.clearStencil(0);
+    g.clear(g.COLOR_BUFFER_BIT | g.STENCIL_BUFFER_BIT);
+    for (const effect of effects) this.drawEffect(effect, time, transform);
+  }
+  private drawEffect(kv: AnimatedKV, time: number, transform: DOMMatrix): void {
+    const g = this.gl,
+      w = this.canvas.width,
+      h = this.canvas.height;
+    g.stencilMask(255);
+    g.clearStencil(0);
+    g.clear(g.STENCIL_BUFFER_BIT);
     const bindings = kvBindings(kv, time),
       rects = kv.text ? kvRects(kv, time) : undefined,
       value = (n: KVNode, key: string, fallback: number) =>
@@ -853,10 +885,7 @@ export class AnimatedKVRenderer {
       mask?: number[];
     };
     const boxes = new Map<string, Box>(),
-      base = context
-        .getTransform()
-        .translate(640 + kv.x, 360 - kv.y)
-        .scale(kv.sx, kv.sy);
+      base = transform.translate(640 + kv.x, 360 - kv.y).scale(kv.sx, kv.sy);
     const root: Box = {
       w: 1280,
       h: 720,
@@ -1077,12 +1106,6 @@ export class AnimatedKVRenderer {
         clip,
       );
     }
-    if (g.getError() !== g.NO_ERROR) throw new Error('动画 CG GPU 绘制失败');
-    context.save();
-    context.resetTransform();
-    if (this.transparent) context.globalCompositeOperation = 'copy';
-    context.drawImage(this.canvas, 0, 0);
-    context.restore();
     this.frames++;
   }
   private blend(source: number, destination: number) {
@@ -1093,6 +1116,7 @@ export class AnimatedKVRenderer {
   dispose() {
     this.gl.getExtension('WEBGL_lose_context')?.loseContext();
     this.textures.clear();
+    this.uniforms.clear();
     for (const font of this.fonts.values()) releaseFont(font);
     this.fonts.clear();
   }

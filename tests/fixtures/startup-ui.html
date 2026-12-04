@@ -30,7 +30,7 @@
     </div>
     <script type="module">
       import { prepareStartupUi } from '/src/app/startup-ui.ts';
-      import { commonUiStatus, clearCommonUi } from '/src/app/ui-resources.ts';
+      import { commonUiStatus, clearCommonUi, preloadCommonUi } from '/src/app/ui-resources.ts';
       import { loadWidgetProfile } from '/src/player/native-widgets.ts';
       import { loadFont, releaseFont } from '/src/player/asset-load.ts';
       import { mountApplicationControls } from '/src/app/native-controls.ts';
@@ -39,6 +39,7 @@
       import { setPromptVisible } from '/src/app/ui-motion.ts';
       window.api = {
         prepareStartupUi,
+        preloadCommonUi,
         commonUiStatus,
         clearCommonUi,
         loadWidgetProfile,

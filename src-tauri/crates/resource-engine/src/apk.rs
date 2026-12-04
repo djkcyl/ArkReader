@@ -290,6 +290,17 @@ impl Archive {
         entry: &Member,
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>> {
+        self.read_member_progress(client, entry, cancel, &|_| {})
+            .await
+    }
+
+    pub async fn read_member_progress(
+        &self,
+        client: &Client,
+        entry: &Member,
+        cancel: &CancellationToken,
+        progress: &(dyn Fn(u64) + Send + Sync),
+    ) -> Result<Vec<u8>> {
         ensure!(
             entry.compressed <= 128 * 1024 * 1024 && entry.size <= 256 * 1024 * 1024,
             "APK member exceeds the resource limit"
@@ -302,7 +313,8 @@ impl Archive {
             30,
             cancel,
         )
-        .await?;
+        .await
+        .with_context(|| format!("读取客户端资源头：{}", entry.name))?;
         ensure!(
             head.start == entry.offset && head.total == self.size && head.bytes.len() == 30,
             "APK local header response mismatch"
@@ -325,29 +337,67 @@ impl Archive {
             length > 0 && start + length <= self.directory_offset,
             "APK payload exceeds package"
         );
-        let bytes = fetch(
-            client,
-            &self.url,
-            &format!("bytes={start}-{}", start + length - 1),
-            self.etag.as_deref(),
-            length,
-            cancel,
-        )
-        .await?;
+        // Bound each CDN request. A transient interruption only repeats this
+        // piece, while completed pieces stay in memory until CRC validation.
+        let mut bytes = Vec::with_capacity(usize::try_from(length)?);
+        while (bytes.len() as u64) < length {
+            checkpoint(cancel)?;
+            let offset = start + bytes.len() as u64;
+            let count = (length - bytes.len() as u64).min(1024 * 1024);
+            let range = format!("bytes={offset}-{}", offset + count - 1);
+            let mut attempt = 0;
+            let piece = loop {
+                match fetch(
+                    client,
+                    &self.url,
+                    &range,
+                    self.etag.as_deref(),
+                    count,
+                    cancel,
+                )
+                .await
+                {
+                    Ok(piece) => break piece,
+                    Err(error) => {
+                        checkpoint(cancel)?;
+                        let transient = error
+                            .downcast_ref::<reqwest::Error>()
+                            .is_some_and(|e| e.is_timeout() || e.is_connect() || e.is_body());
+                        if !transient || attempt >= 2 {
+                            return Err(error.context(format!(
+                                "读取客户端资源 {}（已读取 {} / {} 字节）",
+                                entry.name,
+                                bytes.len(),
+                                length
+                            )));
+                        }
+                        let delay = std::time::Duration::from_millis(250 << attempt);
+                        attempt += 1;
+                        tokio::select! {biased;
+                            _ = cancel.cancelled() => return Err(crate::error::Error::Cancelled.into()),
+                            _ = tokio::time::sleep(delay) => {}
+                        }
+                    }
+                }
+            };
+            ensure!(
+                piece.start == offset
+                    && piece.total == self.size
+                    && piece.bytes.len() as u64 == count,
+                "APK payload response mismatch"
+            );
+            let before = bytes.len().saturating_sub(name + extra);
+            bytes.extend_from_slice(&piece.bytes);
+            progress((bytes.len().saturating_sub(name + extra) - before) as u64);
+        }
         ensure!(
-            bytes.start == start && bytes.total == self.size && bytes.bytes.len() as u64 == length,
-            "APK payload response mismatch"
-        );
-        ensure!(
-            &bytes.bytes[..name] == entry.name.as_bytes(),
+            &bytes[..name] == entry.name.as_bytes(),
             "APK local filename differs"
         );
         let member = entry.clone();
         let cancel = cancel.clone();
-        crate::runtime::blocking(move || {
-            decode_member(&member, &bytes.bytes[name + extra..], &cancel)
-        })
-        .await?
+        crate::runtime::blocking(move || decode_member(&member, &bytes[name + extra..], &cancel))
+            .await?
     }
 }
 

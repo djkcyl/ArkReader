@@ -264,6 +264,13 @@ impl MediaStore {
     }
     pub fn resource(&self, name: &str) -> Option<Resource> {
         let value = self.resources.lock().unwrap().get(name).cloned();
+        #[cfg(target_os = "emscripten")]
+        let value = value.or_else(|| {
+            crate::ui::builtin::read(name)
+                .ok()
+                .flatten()
+                .map(|bytes| Resource::Bytes(Arc::from(bytes)))
+        });
         if value.is_some() {
             self.touch(name);
         }
@@ -276,10 +283,31 @@ impl MediaStore {
             .insert(name.into(), self.sequence.fetch_add(1, Ordering::Relaxed));
     }
     pub fn contains(&self, name: &str) -> bool {
+        #[cfg(target_os = "emscripten")]
+        if crate::ui::builtin::contains(name) {
+            return true;
+        }
         self.resources.lock().unwrap().contains_key(name)
     }
     pub fn names(&self) -> Vec<String> {
-        self.resources.lock().unwrap().keys().cloned().collect()
+        let names = self
+            .resources
+            .lock()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        #[cfg(target_os = "emscripten")]
+        let names = names
+            .into_iter()
+            .chain(
+                crate::ui::builtin::files()
+                    .into_iter()
+                    .map(|n| n.trim_start_matches("media/").to_owned())
+                    .filter(|n| crate::ui::builtin::contains(n)),
+            )
+            .collect::<BTreeSet<_>>();
+        names.into_iter().collect()
     }
     pub fn available(&self, value: &serde_json::Value) -> bool {
         let mut names = Vec::new();
@@ -394,7 +422,7 @@ impl MediaStore {
     }
     pub fn memory(&self) -> serde_json::Value {
         let resources = self.resources.lock().unwrap();
-        serde_json::json!({"handles":resources.len(),"residentEncodedBytes":resources.values().map(|r|if let Resource::Bytes(b)=r{b.len()}else{0}).sum::<usize>(),"bundleBlockBytes":crate::unity_bundle::cached_bytes(),"leases":self.leases.lock().unwrap().current.len(),"runtimeMediaFiles":std::fs::read_dir(&self.directory).map(|entries|entries.count()).unwrap_or(0)})
+        serde_json::json!({"handles":resources.len(),"residentEncodedBytes":resources.values().map(|r|if let Resource::Bytes(b)=r{b.len()}else{0}).sum::<usize>(),"packagedArchiveBytes":crate::ui::builtin::archive_bytes(),"bundleBlockBytes":crate::unity_bundle::cached_bytes(),"leases":self.leases.lock().unwrap().current.len(),"runtimeMediaFiles":std::fs::read_dir(&self.directory).map(|entries|entries.count()).unwrap_or(0)})
     }
     pub fn register(&self, name: String, resource: Resource) -> Result<String> {
         crate::cache::resource_path(&name)?;

@@ -45,6 +45,8 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/import", post(initialize))
         .route("/api/storage/cleanup", post(clear))
         .route("/api/catalog", get(catalog))
+        .route("/api/search", post(search))
+        .route("/api/search/release", post(release_search))
         .route("/api/native-catalog", get(native_catalog))
         .route("/api/native-catalog/prepare", post(prepare_native_catalog))
         .route("/api/profile", get(profile))
@@ -76,9 +78,10 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .with_state(engine)
 }
 pub(crate) async fn media_urls(State(engine): Shared, response: Response) -> Response {
-    let Some(base) = engine.movie_base.get() else {
+    let base = engine.movie_base.get().map(String::as_str).unwrap_or("");
+    if base.is_empty() && !cfg!(target_os = "emscripten") {
         return response;
-    };
+    }
     if !response
         .headers()
         .get(header::CONTENT_TYPE)
@@ -97,7 +100,15 @@ pub(crate) async fn media_urls(State(engine): Shared, response: Response) -> Res
             fn rewrite(v: &mut Value, base: &str) {
                 match v {
                     Value::String(s) if s.starts_with("/media/") => {
-                        *s = format!("{base}/media/{}", s.trim_start_matches("/media/"))
+                        let name = s.trim_start_matches("/media/");
+                        let suffix = if cfg!(target_os = "emscripten")
+                            && crate::ui::builtin::contains(name)
+                        {
+                            format!("?interface={}", crate::ui::builtin::MANIFEST.sha256)
+                        } else {
+                            String::new()
+                        };
+                        *s = format!("{base}/media/{name}{suffix}")
                     }
                     Value::Object(o) => o.values_mut().for_each(|v| rewrite(v, base)),
                     Value::Array(a) => a.iter_mut().for_each(|v| rewrite(v, base)),
@@ -205,42 +216,68 @@ async fn catalog(State(engine): Shared) -> Result<Json<Value>> {
     }
     Ok(Json(value))
 }
+async fn search(
+    State(engine): Shared,
+    Json(body): Json<crate::search::Query>,
+) -> Result<Json<Value>> {
+    Ok(Json(engine.start_search(body).await?.snapshot(false)))
+}
+async fn release_search(State(engine): Shared) -> Result<Json<Value>> {
+    engine.current().await?.search.release_idle();
+    Ok(Json(json!({"released":true})))
+}
 async fn profile(State(engine): Shared) -> Result<Json<Value>> {
     Ok(Json(engine.current().await?.base.profile.clone()))
 }
-async fn ui_resources(State(engine): Shared) -> Result<Json<Value>> {
-    let current = engine.current().await?;
-    let assets = current
-        .base
-        .files
-        .iter()
-        .filter_map(|file| {
-            let name = file.strip_prefix("media/")?;
-            if !name.starts_with("native-") {
-                return None;
-            }
-            let resource = engine.store.resource(name)?;
-            let (kind, bytes) = match resource {
-                crate::media::Resource::Image(plan) => (
-                    "image",
-                    u64::from(plan.width()) * u64::from(plan.height()) * 4,
-                ),
-                crate::media::Resource::Bytes(ref data) if name.ends_with(".json") => {
-                    ("json", data.len() as u64)
+async fn ui_resources(State(_engine): Shared) -> Result<Json<Value>> {
+    #[cfg(feature = "interface-export")]
+    {
+        let current = _engine.current().await?;
+        let assets = current
+            .base
+            .files
+            .iter()
+            .filter_map(|file| {
+                let name = file.strip_prefix("media/")?;
+                if !name.starts_with("native-") {
+                    return None;
                 }
-                crate::media::Resource::Region(ref data)
-                    if name.ends_with(".ttf") || name.ends_with(".otf") =>
-                {
-                    ("font", data.len())
-                }
-                _ => return None,
-            };
-            Some(json!({"name":name,"url":format!("/media/{name}"),"kind":kind,"bytes":bytes}))
-        })
-        .collect::<Vec<_>>();
-    Ok(Json(
-        json!({"identity":current.content_key,"assets":assets}),
-    ))
+                let (kind, bytes) = match _engine.store.resource(name)? {
+                    crate::media::Resource::Image(p) => {
+                        ("image", u64::from(p.width()) * u64::from(p.height()) * 4)
+                    }
+                    crate::media::Resource::Bytes(b) if name.ends_with(".json") => {
+                        ("json", b.len() as u64)
+                    }
+                    crate::media::Resource::Region(r)
+                        if name.ends_with(".ttf") || name.ends_with(".otf") =>
+                    {
+                        ("font", r.len())
+                    }
+                    _ => return None,
+                };
+                Some(json!({"name":name,"url":format!("/media/{name}"),"kind":kind,"bytes":bytes}))
+            })
+            .collect::<Vec<_>>();
+        Ok(Json(
+            json!({"identity":current.content_key,"assets":assets}),
+        ))
+    }
+    #[cfg(not(feature = "interface-export"))]
+    {
+        let interface = &crate::ui::builtin::MANIFEST;
+        let assets = interface
+            .assets
+            .iter()
+            .filter(|item| {
+                item["name"].as_str().is_some_and(|name| {
+                    name.starts_with("native-") && name != "native-catalog-layout.json"
+                })
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        Ok(Json(json!({"identity":interface.sha256,"assets":assets})))
+    }
 }
 async fn native_catalog(State(engine): Shared) -> Result<Json<Value>> {
     let data = engine.native_catalog(&engine.current().await?).await?;

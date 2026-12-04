@@ -122,6 +122,18 @@ impl Analyzer {
     ) -> Result<Vec<Reference>> {
         Self::run("references", script, variables, cancel)
     }
+    pub fn search(
+        scripts: &[String],
+        variables: &BTreeMap<String, Value>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<crate::search::Document>> {
+        Self::run(
+            "search",
+            &serde_json::to_string(scripts)?,
+            variables,
+            cancel,
+        )
+    }
     pub fn compatibility(
         script: &str,
         variables: &BTreeMap<String, Value>,

@@ -1,3 +1,4 @@
+import { sharedCatalogFont } from './ui-resources';
 import { flowSlot, type FlowMaterial } from './native-catalog-flow';
 import { sampleKeys, type CurveKey } from '../player/particle-math';
 import type { AnimatedKVProfile } from '../player/animated-kv';
@@ -8,7 +9,7 @@ interface Point {
   y: number;
 }
 export interface NativeArt {
-  image: { url: string; width: number; height: number };
+  image: { url: string; width: number; height: number; pixels?: boolean };
   border?: number[];
   sprite: {
     rect: { width: number; height: number };
@@ -255,7 +256,7 @@ export function nativeArt(
   root.className = 'native-catalog-art';
   root.setAttribute('aria-hidden', 'true');
   positionNative(root, box);
-  const image = nativeImage(art.image.url);
+  const image = nativeImage(art.image.url, art.image.pixels);
   const { rect, textureRect, textureRectOffset } = art.sprite;
   const ratio = preserveAspect ? Math.min(box[2] / rect.width, box[3] / rect.height) : 0;
   const width = preserveAspect ? rect.width * ratio : box[2],
@@ -274,7 +275,6 @@ export class NativeCatalogPainter {
   private fonts = new Map<string, string>();
   private lineHeights = new Map<string, number>();
   private paragraphLineHeights = new Map<string, number>();
-  private faces = new Set<FontFace>();
   private poseCapture?: { root: string; bindings: { prefab: NativePrefab; update: () => void }[] };
   constructor(readonly layout: NativeCatalogLayout) {}
   font(name: string): string {
@@ -500,14 +500,13 @@ export class NativeCatalogPainter {
       if (!key) return result;
     }
   }
-  async loadFonts(): Promise<void> {
+  async loadFonts(signal?: AbortSignal): Promise<void> {
     const results = await Promise.allSettled(
-      Object.entries(this.layout.fonts).map(async ([name, url], i) => {
-        const family = `ArkCatalog${i}`;
-        const response = await fetch(url);
-        if (!response.ok) throw Error(`目录字体加载失败：${name}`);
-        const bytes = await response.arrayBuffer(),
-          data = new DataView(bytes);
+      Object.entries(this.layout.fonts).map(async ([name, url]) => {
+        if (this.fonts.has(name)) return;
+        const { family, bytes } = await sharedCatalogFont(url, signal);
+        signal?.throwIfAborted();
+        const data = new DataView(bytes);
         const tables = new Map<string, number>();
         for (let i = 0; i < data.getUint16(4); i++) {
           const at = 12 + i * 16;
@@ -525,9 +524,6 @@ export class NativeCatalogPainter {
           (data.getInt16(hhea + 4) - data.getInt16(hhea + 6) + data.getInt16(hhea + 8)) /
             data.getUint16(head + 18),
         );
-        const font = await new FontFace(family, bytes).load();
-        document.fonts.add(font);
-        this.faces.add(font);
         this.fonts.set(name, family);
       }),
     );
@@ -537,8 +533,9 @@ export class NativeCatalogPainter {
     if (failure) throw failure.reason;
   }
   dispose(): void {
-    for (const face of this.faces) document.fonts.delete(face);
-    this.faces.clear();
+    this.fonts.clear();
+    this.lineHeights.clear();
+    this.paragraphLineHeights.clear();
   }
   prefab(name: string): NativePrefab {
     const prefab = this.layout.prefabs[name];

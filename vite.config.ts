@@ -10,6 +10,11 @@ export default defineConfig(({ mode }): UserConfig => {
   const verification = process.env.ARKREADER_BUILD_KIND === 'verification';
   if (mode === 'web' && !/^engine\/[a-f0-9]{64}\/$/.test(process.env.VITE_ENGINE_PATH ?? ''))
     throw new Error('Build the Web engine with npm run web:build before bundling its frontend.');
+  if (
+    mode === 'web' &&
+    !/^interface\/[a-f0-9]{64}\.bin$/.test(process.env.VITE_INTERFACE_PATH ?? '')
+  )
+    throw new Error('Package the common interface with npm run web:build.');
   return {
     base: './',
     plugins: [

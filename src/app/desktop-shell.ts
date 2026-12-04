@@ -6,7 +6,6 @@ import { mountWindowChrome } from './window-chrome';
 import { VersionNotice, type ResourceUpdate } from './version-notice';
 import { AppUpdates } from './app-updates';
 import { HomeMusic } from './home-music';
-import type { PreparedStartupMusic } from './home-music-boot';
 import { AudioPage } from './audio-page';
 import { confirmAction } from './action-confirm';
 import { mountResourceSource } from './resource-source';
@@ -53,7 +52,6 @@ export function formatBytes(bytes: number | null): string {
 export function mountDesktopShell(options: {
   leave: () => void;
   reload: () => Promise<void>;
-  music?: PreparedStartupMusic;
   suspendForAudio: () => (() => void) | undefined;
   previewUi: () => void;
 }): void {
@@ -79,7 +77,7 @@ export function mountDesktopShell(options: {
   };
   decorateApplicationHeader(header);
   mountWindowChrome(header);
-  new HomeMusic(header, options.music);
+  new HomeMusic(header);
   const audioPage = new AudioPage(() => show('library'), options.previewUi);
   const downloads = isWeb ? (adoptStartupDownloads() ?? new DownloadPage()) : undefined;
   let resumeAudioPage: (() => void) | undefined;
@@ -349,6 +347,9 @@ export function mountDesktopShell(options: {
     button.onclick = () => show(button.dataset.page as ApplicationPage);
   function displayStatus(data: Status) {
     versions.update(data.resourceUpdate);
+    document.dispatchEvent(
+      new CustomEvent('arkreader-resource-version', { detail: data.resourceUpdate }),
+    );
     $('storage-stories').textContent = `目录共 ${data.storyPlayerScripts.toLocaleString()} 段剧情`;
     $('storage-version').textContent = data.version ? `版本 ${data.version}` : '尚未建立目录';
     jobRunning = data.job.running;
@@ -359,7 +360,8 @@ export function mountDesktopShell(options: {
     try {
       const data = await resourceRequest<Status>('/api/status');
       displayStatus(data);
-      if (data.job.running) poll = setTimeout(() => void monitor(), 500);
+      if (data.job.running || data.resourceUpdate?.state === 'checking')
+        poll = setTimeout(() => void monitor(), 1000);
     } catch (error) {
       message(String(error), true);
     }
@@ -490,7 +492,5 @@ export function mountDesktopShell(options: {
       if (info.displayRecovery) message(info.displayRecovery);
     })
     .catch((error) => message(String(error), true));
-  void resourceRequest<Status>('/api/status')
-    .then(displayStatus)
-    .catch((error) => message(String(error), true));
+  void monitor();
 }

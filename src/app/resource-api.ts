@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { isMobile, isNative } from './platform';
 export interface OperationStatus<T = unknown> {
   id: string;
-  kind: 'import' | 'prepare' | 'cache' | 'home-music' | 'catalog' | 'storage';
+  kind: 'import' | 'prepare' | 'cache' | 'home-music' | 'catalog' | 'storage' | 'search';
   state: 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
   running: boolean;
   phase: string;
@@ -91,6 +91,29 @@ export function waitForPoll(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 const preparationLanes = [Promise.resolve(), Promise.resolve()];
+let searchLane = Promise.resolve();
+let searchIdleTimer: ReturnType<typeof setTimeout> | undefined;
+/** Text indexing has its own queue so cancellation cannot hold up music or artwork. */
+export function searchStories<T>(
+  body: unknown,
+  signal: AbortSignal,
+  progress: (state: OperationStatus<T>) => void,
+): Promise<T> {
+  clearTimeout(searchIdleTimer);
+  const task = searchLane.then(() => runPreparation<T>('/api/search', body, signal, progress));
+  searchLane = task.then(
+    () => {},
+    () => {},
+  );
+  void searchLane.then(() => {
+    clearTimeout(searchIdleTimer);
+    // The Web engine sleeps when idle; wake it once to release its search corpus.
+    searchIdleTimer = setTimeout(() => {
+      void resourceRequest('/api/search/release', {}).catch(() => {});
+    }, 121000);
+  });
+  return task;
+}
 const liveLeases = new Map<string, () => void>();
 const liveOperations = new Map<string, () => void>();
 export function trackResourceOperation(id: string, cancel: () => void) {
@@ -165,6 +188,7 @@ async function runPreparation<T>(
     if (signal.aborted) {
       cancel();
     }
+    let pollDelay = 16;
     for (;;) {
       const state = await resourceRequest<OperationStatus<T>>(`/api/operations/${operation.id}`);
       if (!signal.aborted) progress?.(state);
@@ -176,7 +200,10 @@ async function runPreparation<T>(
         if (state.state === 'cancelled') throw new DOMException('已取消', 'AbortError');
         throw Error(state.error ?? '资源准备失败');
       }
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      // Cached preparations often finish within a frame. Do not add a fixed
+      // 120 ms wait to every small batch; back off for real downloads/conversion.
+      await new Promise((resolve) => setTimeout(resolve, pollDelay));
+      pollDelay = Math.min(120, pollDelay * 2);
     }
   } catch (error) {
     cancel();

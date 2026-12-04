@@ -76,9 +76,17 @@ export class VersionNotice {
       details.append(el('summary', '查看更新详情'), el('p', update.error));
       card.append(details);
     }
-    const message = update.warning || (update.state === 'offline' ? update.message : '');
+    const message =
+      update.warning || (['offline', 'available'].includes(update.state) ? update.message : '');
     this.content.replaceChildren(
-      el('strong', update.warning ? '资源版本适配提醒' : '本次使用缓存资源'),
+      el(
+        'strong',
+        update.warning
+          ? '资源版本适配提醒'
+          : update.state === 'available'
+            ? '发现新资源'
+            : '本次使用缓存资源',
+      ),
       el('p', message ?? ''),
     );
     if (update.warning)

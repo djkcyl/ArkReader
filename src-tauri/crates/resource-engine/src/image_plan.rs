@@ -153,6 +153,46 @@ impl ImagePlan {
         })
     }
     pub fn resize(&self, width: u32, height: u32) -> Result<Self> {
+        if (width, height) == self.dimensions() {
+            return Ok(self.clone());
+        }
+        if width <= self.width && height <= self.height {
+            if let Some(source) = &self.compressed {
+                let source = source.clone();
+                let mut plan = Self::new(
+                    &(&self.key, "resize-mip-triangle", width, height),
+                    width,
+                    height,
+                    move || {
+                        let texture = source.load()?;
+                        let level = (0..texture.mip_count)
+                            .take_while(|&level| {
+                                texture
+                                    .mip_dimensions(level)
+                                    .is_ok_and(|(w, h)| w >= width && h >= height)
+                            })
+                            .last()
+                            .unwrap_or(0);
+                        let decoded = texture.decode_mip_rgba8(
+                            level,
+                            unity_rs_core::texture::TextureReadLimits::default(),
+                        )?;
+                        let mut image =
+                            RgbaImage::from_raw(decoded.width, decoded.height, decoded.pixels)
+                                .context("Invalid thumbnail texture dimensions")?;
+                        image::imageops::flip_vertical_in_place(&mut image);
+                        Ok(image::imageops::resize(
+                            &image,
+                            width,
+                            height,
+                            image::imageops::FilterType::Triangle,
+                        ))
+                    },
+                )?;
+                plan.metadata_bytes += self.metadata_bytes;
+                return Ok(plan);
+            }
+        }
         self.map(
             &("resize-triangle", width, height),
             width,

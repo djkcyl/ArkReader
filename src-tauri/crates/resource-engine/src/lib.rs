@@ -45,6 +45,7 @@ pub mod resource_manifest;
 mod runtime;
 pub mod scope;
 pub mod script;
+pub mod search;
 mod session;
 pub mod source;
 pub mod source_set;

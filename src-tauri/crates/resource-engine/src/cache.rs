@@ -78,6 +78,22 @@ pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
     write_atomic(path, &serde_json::to_vec(value)?)
 }
 
+/// Parsed catalogue metadata, bound to its source and parser identity.
+pub fn read_metadata<T: serde::de::DeserializeOwned>(path: &Path, expected: &str) -> Option<T> {
+    let bytes = fs::read(path).ok()?;
+    let (key, digest, value): (String, String, &serde_json::value::RawValue) =
+        serde_json::from_slice(&bytes).ok()?;
+    if key != expected || format!("{:x}", Sha256::digest(value.get().as_bytes())) != digest {
+        return None;
+    }
+    serde_json::from_str(value.get()).ok()
+}
+pub fn write_metadata(path: &Path, key: &str, value: &impl Serialize) -> Result<()> {
+    let value = serde_json::value::to_raw_value(value)?;
+    let digest = format!("{:x}", Sha256::digest(value.get().as_bytes()));
+    write_json(path, &(key, digest, value))
+}
+
 #[derive(Clone, PartialEq)]
 struct Stamp {
     size: u64,

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { build as bundle } from 'esbuild';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const verification = process.argv.includes('--verification');
@@ -75,12 +76,22 @@ for (const name of engineFiles)
   engineDigest.update(name).update(await fs.readFile(path.join(engine, name)));
 const enginePath = `engine/${engineDigest.digest('hex')}/`;
 env.VITE_ENGINE_PATH = enginePath;
+const interfaceRoot = path.join(root, 'src-tauri/crates/resource-engine/assets');
+const interfaceManifest = JSON.parse(
+  await fs.readFile(path.join(interfaceRoot, 'interface-ui.json'), 'utf8'),
+);
+const interfaceBytes = await fs.readFile(path.join(interfaceRoot, 'interface-ui.bin'));
+if (createHash('sha256').update(interfaceBytes).digest('hex') !== interfaceManifest.sha256)
+  throw Error('Packaged interface checksum mismatch');
+env.VITE_INTERFACE_PATH = `interface/${interfaceManifest.sha256}.bin`;
 run(process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit']);
 run(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--mode', 'web']);
 const output = path.join(root, verification ? 'artifacts/verification/web' : 'web-dist');
 await fs.rename(path.join(output, 'web.html'), path.join(output, 'index.html'));
 await fs.cp(path.join(root, 'src/web/public'), output, { recursive: true });
 await fs.mkdir(path.join(output, enginePath), { recursive: true });
+await fs.mkdir(path.join(output, 'interface'), { recursive: true });
+await fs.writeFile(path.join(output, env.VITE_INTERFACE_PATH), interfaceBytes);
 for (const name of engineFiles)
   await fs.copyFile(path.join(engine, name), path.join(output, enginePath, name));
 await fs.mkdir(path.join(output, 'licenses'), { recursive: true });
@@ -123,7 +134,16 @@ async function collect(directory) {
 }
 await collect(output);
 const worker = await fs.readFile(path.join(root, 'src/web/service-worker.js'), 'utf8');
-const digest = createHash('sha256').update(worker);
+const bundledWorker = await bundle({
+  stdin: { contents: worker, resolveDir: root, sourcefile: 'service-worker.js' },
+  bundle: true,
+  write: false,
+  format: 'iife',
+  platform: 'browser',
+  target: 'es2022',
+  minify: true,
+});
+const digest = createHash('sha256').update(bundledWorker.outputFiles[0].text);
 for (const file of files.sort())
   digest.update(file).update(await fs.readFile(path.join(output, file)));
 const build = digest.digest('hex').slice(0, 24);
@@ -147,8 +167,9 @@ for (const file of files)
     createHash('sha256')
       .update(await fs.readFile(path.join(output, file)))
       .digest('base64');
+
 await fs.writeFile(
   path.join(output, 'sw.js'),
-  `const PRECACHE=${JSON.stringify(precache)};\nconst BUILD=${JSON.stringify(build)};\n${worker}`,
+  `const PRECACHE=${JSON.stringify(precache)};\nconst BUILD=${JSON.stringify(build)};\n${bundledWorker.outputFiles[0].text}`,
 );
 console.log(output);

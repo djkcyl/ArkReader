@@ -92,14 +92,35 @@ impl crate::engine::Engine {
         version
             .native_catalog
             .get_or_try_init(|| async {
-                let stage = Self::table(&version.index, &version.source, "stage_table").await?;
-                let activity =
-                    Self::table(&version.index, &version.source, "activity_table").await?;
+                let key = crate::artifacts::fingerprint(&(
+                    version.index.resource_identity(&[
+                        version.index.table_route("stage_table")?,
+                        version.index.table_route("activity_table")?,
+                    ])?,
+                    &version.base.metadata.review,
+                ))?;
+                let path = self.data.join("native-catalog-index.json");
+                let saved: Option<Catalog> = crate::cache::read_metadata(&path, &key);
+                let tables = if saved.is_none() {
+                    Some(tokio::try_join!(
+                        Self::table(&version.index, &version.source, "stage_table"),
+                        Self::table(&version.index, &version.source, "activity_table"),
+                    )?)
+                } else {
+                    None
+                };
                 let base = version.base.clone();
                 let index = version.index.clone();
                 let archives = version.archives.clone();
                 crate::runtime::blocking(move || {
-                    let mut catalog = parse(&stage, &activity, &base.metadata.review)?;
+                    let mut catalog = if let Some(saved) = saved {
+                        saved
+                    } else {
+                        let (stage, activity) = tables.unwrap();
+                        let catalog = parse(&stage, &activity, &base.metadata.review)?;
+                        let _ = crate::cache::write_metadata(&path, &key, &catalog);
+                        catalog
+                    };
                     for review in catalog.reviews.values_mut() {
                         for image in std::iter::once(&mut review.image)
                             .chain(review.stories.values_mut().map(|s| &mut s.image))
@@ -114,13 +135,13 @@ impl crate::engine::Engine {
                             // activity subdirectories; use that routing identity.
                             let (folder, name) =
                                 key.rsplit_once('/').context("Invalid review sprite key")?;
+                            let prefix = format!("{folder}/");
                             let matches = index
                                 .routes
-                                .keys()
-                                .filter(|route| {
-                                    route.starts_with(&format!("{folder}/"))
-                                        && route.rsplit('/').next() == Some(name)
-                                })
+                                .range(prefix.clone()..)
+                                .take_while(|(route, _)| route.starts_with(&prefix))
+                                .map(|(route, _)| route)
+                                .filter(|route| route.rsplit('/').next() == Some(name))
                                 .collect::<Vec<_>>();
                             ensure!(matches.len() <= 1, "Review sprite name is ambiguous: {key}");
                             let recovered = archives

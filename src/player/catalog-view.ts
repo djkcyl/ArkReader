@@ -9,6 +9,8 @@ import { isWeb } from '../app/platform';
 import externalArrow from '../app/external-arrow.svg?raw';
 import { NativeCatalogView } from '../app/native-catalog';
 import { catalogScroll } from '../app/native-catalog-gestures';
+import { StorySearchView, matchesStoryTitle } from '../app/story-search';
+import type { PlaybackTarget } from './restore-position';
 
 export interface CatalogStory {
   id: string;
@@ -68,6 +70,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(
 };
 
 export class CatalogView {
+  private openingNative = false;
   private data: CatalogData = { stories: [] };
   private groups: CatalogGroup[] = [];
   private selected = '';
@@ -83,6 +86,7 @@ export class CatalogView {
   private back: HTMLButtonElement;
   private ready = false;
   private searchTimer?: ReturnType<typeof setTimeout>;
+  private fullSearch: StorySearchView;
   private covers: HTMLImageElement[] = [];
   private coverRequests = 0;
   private observer: IntersectionObserver;
@@ -98,7 +102,7 @@ export class CatalogView {
     private root: HTMLElement,
     private start: HTMLButtonElement,
     reload: () => void,
-    private play?: (story?: string) => void,
+    private play?: (story?: string, target?: PlaybackTarget) => void,
   ) {
     root.innerHTML = /* HTML */ `<div class="archive-body">
         <nav id="catalog-nav" aria-label="剧情分类"></nav>
@@ -124,6 +128,12 @@ export class CatalogView {
       '<label class="catalog-search"><span class="sr-only">搜索全部剧情</span><input id="story-search" type="search" placeholder="搜索干员 / 章节 / 剧情" autocomplete="off"><span aria-hidden="true">⌕</span></label>';
     root.prepend(heading.root);
     this.search = root.querySelector('#story-search')!;
+    this.search.maxLength = 256;
+    this.fullSearch = new StorySearchView(
+      (id) => this.select(id),
+      (id, target) => this.play?.(id, target),
+      (category) => this.filters.setVisible(category === 'memory' || this.filters.activeCount > 0),
+    );
     this.nav = root.querySelector('#catalog-nav')!;
     this.content = root.querySelector('#catalog-content')!;
     this.status = root.querySelector('#catalog-status')!;
@@ -150,24 +160,29 @@ export class CatalogView {
           .closest('#library-catalog')
           ?.classList.toggle('catalog-immersive', this.native.preferred);
         this.updateSelection();
+        if (!active) this.pumpCovers();
       },
     );
-    this.nativeButton.onclick = () => void this.native.show(this.opened?.id);
+    this.nativeButton.onclick = () => {
+      this.fullSearch.pause();
+      void this.native.show(this.opened?.id);
+    };
     this.filters = new OperatorFilterView(
       () => this.render(),
       () =>
         this.groups
-          .filter((group) => group.category === 'memory' && this.matching(group).length)
+          .filter((group) => group.category === 'memory')
           .flatMap((group) => (group.operator ? [group.operator] : [])),
     );
     this.search.closest('.catalog-search')!.before(this.filters.button);
     this.retry.onclick = reload;
     this.search.oninput = () => {
+      this.fullSearch.reset();
       clearTimeout(this.searchTimer);
       this.searchTimer = setTimeout(() => {
         this.opened = undefined;
         this.render();
-      }, 120);
+      }, 250);
     };
     this.back.onclick = () => {
       const group = this.opened?.id;
@@ -211,6 +226,7 @@ export class CatalogView {
         event.preventDefault();
         document.dispatchEvent(new Event('arkreader-show-library'));
         document.dispatchEvent(new Event('arkreader-show-catalog'));
+        this.native.hide();
         this.search.focus();
         this.search.select();
       }
@@ -232,6 +248,7 @@ export class CatalogView {
     return true;
   }
   suspendForPlayback(): Promise<void> {
+    this.fullSearch.stop();
     this.returnToNative ??= this.native.visible;
     this.native.hide(false, this.native.visible);
     this.root.closest('#library-catalog')?.classList.remove('catalog-immersive');
@@ -281,6 +298,7 @@ export class CatalogView {
     }
   }
   busy(): void {
+    this.fullSearch.reset();
     this.ready = false;
     this.start.disabled = true;
     this.status.textContent = '正在读取剧情目录…';
@@ -301,6 +319,7 @@ export class CatalogView {
   load(data: CatalogData, requested?: string | null): void {
     if (!Array.isArray(data.stories)) throw new Error('目录格式不正确');
     this.data = data;
+    this.fullSearch.reset();
     this.native.setCatalog(data);
     this.groups = data.groups ?? [];
     this.filters.configure(data.operatorFilters ?? undefined);
@@ -326,8 +345,13 @@ export class CatalogView {
     else if (!this.search.value) this.search.value = this.saved.query ?? '';
     if (this.opened) this.category = this.opened.category;
     this.ready = true;
+    this.openingNative = !requested && this.native.preferred;
     this.render();
-    if (!requested && this.native.preferred) void this.native.show();
+    if (this.openingNative)
+      void this.native.show().finally(() => {
+        this.openingNative = false;
+        this.pumpCovers();
+      });
     if (requested) document.dispatchEvent(new Event('arkreader-show-catalog'));
     if (requested && !wanted)
       this.details.textContent = '此链接对应的剧情不在当前目录中，请选择其他剧情。';
@@ -357,7 +381,12 @@ export class CatalogView {
     return true;
   }
   private pumpCovers(): void {
-    if (document.body.matches('.playing,.resource-loading')) return;
+    if (
+      this.openingNative ||
+      this.native.visible ||
+      document.body.matches('.playing,.resource-loading')
+    )
+      return;
     while (this.coverRequests < 2 && this.covers.length) {
       const img = this.covers.shift()!;
       if (!img.isConnected || !img.dataset.source) continue;
@@ -383,11 +412,7 @@ export class CatalogView {
   }
   private matching(group: CatalogGroup): CatalogStory[] {
     const q = this.search.value.trim().toLocaleLowerCase();
-    return group.stories.filter((s) =>
-      `${s.label} ${s.id} ${s.subtitle ?? ''} ${s.operator?.name ?? ''} ${s.operator?.appellation ?? ''}`
-        .toLocaleLowerCase()
-        .includes(q),
-    );
+    return group.stories.filter((s) => matchesStoryTitle(s, q));
   }
   private cover(group: CatalogGroup): HTMLElement {
     const frame = el(
@@ -436,9 +461,14 @@ export class CatalogView {
     this.covers = [];
     const searching = !!this.search.value.trim();
     const memoryScope = this.category === 'memory';
-    this.filters.setVisible(memoryScope && !this.opened);
-    this.search.placeholder = memoryScope ? '搜索干员 / 密录标题' : '搜索干员 / 章节 / 剧情';
-    this.search.setAttribute('aria-label', memoryScope ? '搜索干员密录' : '搜索全部剧情');
+    this.filters.setVisible(
+      !this.opened &&
+        (searching
+          ? this.fullSearch.selectedCategory === 'memory' || this.filters.activeCount > 0
+          : memoryScope),
+    );
+    this.search.placeholder = '搜索章节 / 正文 / 发言人';
+    this.search.setAttribute('aria-label', '搜索全部剧情');
     const categories = this.data.categories?.length
       ? this.data.categories
       : [{ id: 'offline', name: '本地剧情' }];
@@ -447,10 +477,7 @@ export class CatalogView {
       const button = el('button', 'archive-tab');
       button.type = 'button';
       button.dataset.category = c.id;
-      button.setAttribute(
-        'aria-pressed',
-        String((!searching || memoryScope) && c.id === this.category),
-      );
+      button.setAttribute('aria-pressed', String(!searching && c.id === this.category));
       button.append(
         el('span', 'tab-index', String(index + 1).padStart(2, '0')),
         el('span', 'tab-name', c.name),
@@ -475,7 +502,20 @@ export class CatalogView {
     this.heading.title = this.heading.textContent;
     this.content.replaceChildren();
     this.scrollPane.scrollTop = 0;
-    if (this.opened) this.renderChapter(this.opened);
+    if (!searching || this.opened) this.fullSearch.reset();
+    if (searching && !this.opened) {
+      this.status.textContent = 'STORY SEARCH';
+      this.content.append(this.fullSearch.root);
+      this.fullSearch.show(
+        this.search.value.trim(),
+        this.data,
+        this.filters.activeCount
+          ? this.groups
+              .filter((g) => g.category === 'memory' && this.filters.matches(g.operator))
+              .flatMap((g) => g.stories.map((s) => s.id))
+          : undefined,
+      );
+    } else if (this.opened) this.renderChapter(this.opened);
     else {
       const groups = this.groups.filter(
         (g) =>

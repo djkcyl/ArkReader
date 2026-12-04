@@ -1,4 +1,4 @@
-import { loadWidgetProfile, type Graphic, type WidgetProfile } from '../player/native-widgets';
+import type { Graphic, WidgetProfile } from '../player/native-widgets';
 import { playerMediaUrl } from '../player/resource-urls';
 import { stagePoint } from '../player/stage-geometry';
 import { mountScrollbars } from './scrollbars';
@@ -340,11 +340,16 @@ class AppSelect implements Control {
     );
     this.button.onclick = (event) => {
       event.preventDefault();
+      if (this.input.disabled) return;
+      if (event.isTrusted)
+        this.button.dispatchEvent(new Event('native-ui-activate', { bubbles: true }));
       this.open ? this.close() : this.show();
     };
     this.button.onkeydown = (event) => {
       if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
         event.preventDefault();
+        if (!this.open && !this.input.disabled && event.isTrusted)
+          this.button.dispatchEvent(new Event('native-ui-activate', { bubbles: true }));
         this.show(
           event.key === 'End'
             ? this.options.length - 1
@@ -372,6 +377,8 @@ class AppSelect implements Control {
       } else if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
+        if (event.isTrusted)
+          this.button.dispatchEvent(new Event('native-ui-activate', { bubbles: true }));
         this.close(true);
       } else if (event.key === 'Tab') this.close(true);
       else this.typeAhead(event);
@@ -487,7 +494,10 @@ class AppSelect implements Control {
     event.preventDefault();
     if (this.open) this.move(this.options.findIndex((b) => b.textContent === found.label));
     else {
+      const changed = this.input.value !== found.value;
       this.input.value = found.value;
+      if (changed && event.isTrusted)
+        this.input.dispatchEvent(new Event('native-ui-activate', { bubbles: true }));
       this.input.dispatchEvent(new Event('change', { bubbles: true }));
     }
   }
@@ -520,7 +530,7 @@ export function prepareApplicationControls(signal?: AbortSignal) {
     'application-controls',
     async (signal) => {
       const [profile, application] = await Promise.all([
-        loadWidgetProfile(signal),
+        sharedUiJson<WidgetProfile>('native-widgets.json', signal),
         sharedUiJson<
           Record<string, { sprite: string; border: number[]; width: number; height: number }>
         >('native-app-widgets.json', signal),
@@ -547,9 +557,15 @@ export function prepareApplicationControls(signal?: AbortSignal) {
         buttonFace(role, image);
         document.documentElement.style.setProperty(`--ark-${role}-image`, `url("${image.src}")`);
       });
+      const controlSprites = new Set<string>();
+      JSON.stringify([profile.volume, profile.settings.toggle], (_key, value) => {
+        if (value?.sprite) controlSprites.add(value.sprite);
+        return value;
+      });
       await Promise.all([
         ...images,
         ...buttonImages,
+        ...[...controlSprites].map((file) => sharedUiImage(file, signal)),
         sharedUiFont('ArkNative', 'native-dialog.ttf', signal),
         sharedUiFont('ArkReaderAuto', 'native-reader-auto.ttf', signal),
       ]);

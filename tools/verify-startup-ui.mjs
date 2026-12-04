@@ -13,6 +13,11 @@ page.on('request', (r) => {
 try {
   await page.goto(origin + '/tests/fixtures/startup-ui.html');
   await page.waitForFunction(() => window.ready);
+  await page.evaluate(() => api.prepareStartupUi(new AbortController().signal, () => {}));
+  assert(
+    !requests.some((url) => url.includes('native-catalog-loading.png')),
+    'The entry screen must not wait for the full-size loading illustration',
+  );
   const shared = await page.evaluate(async () => {
     const a = new AbortController(),
       b = new AbortController();
@@ -27,6 +32,7 @@ try {
     const rows = [];
     await api.prepareStartupUi(new AbortController().signal, (p) => rows.push(p));
     await api.mountApplicationControls();
+    await api.preloadCommonUi(new AbortController().signal, () => {});
     return rows;
   });
   const memory = await page.evaluate(() => api.commonUiStatus());

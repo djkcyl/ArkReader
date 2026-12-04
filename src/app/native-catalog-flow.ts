@@ -1,5 +1,6 @@
 import { flowLineFragment as fragment } from '../player/ui-flow-line';
 import { loadImage, releaseRasterImage } from '../player/asset-load';
+import { CatalogAnimationLoop } from './catalog-rendering';
 export interface FlowMaterial {
   values: Record<string, number | number[]>;
   textures: Record<
@@ -34,9 +35,19 @@ export class NativeCatalogFlow {
   private textures = new Map<string, WebGLTexture>();
   private uniforms = new Map<string, { location: WebGLUniformLocation; size: number }>();
   private white: WebGLTexture;
-  private frame = 0;
+  private loop = new CatalogAnimationLoop(
+    (now) => this.draw(now),
+    () => this.dirty,
+  );
   private born = performance.now();
   private root: HTMLElement;
+  private dirty = true;
+  private slots: { flow: Flow; vertices: Float32Array; color: number[] }[] = [];
+  private invalidate = () => {
+    this.dirty = true;
+    this.start();
+  };
+  private observer = new MutationObserver(this.invalidate);
   constructor(
     private stage: HTMLElement,
     private visible: () => boolean,
@@ -103,7 +114,17 @@ export class NativeCatalogFlow {
       snapshot.getContext('2d')!.drawImage(this.canvas, 0, 0);
       this.canvas.before(snapshot);
     }
+    this.observer.disconnect();
+    this.root.removeEventListener('scroll', this.invalidate, true);
     this.root = root;
+    this.root.addEventListener('scroll', this.invalidate, true);
+    this.observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['style', 'class', 'hidden'],
+    });
+    this.dirty = true;
     root.insertBefore(this.canvas, before);
   }
   async load(materials: FlowMaterial[], signal?: AbortSignal): Promise<void> {
@@ -146,22 +167,21 @@ export class NativeCatalogFlow {
     else this.gl.uniform1f(u.location, values[0]);
   }
   start(): void {
-    if (!this.frame) this.frame = requestAnimationFrame(this.draw);
+    this.loop.start();
   }
   stop(): void {
-    cancelAnimationFrame(this.frame);
-    this.frame = 0;
+    this.loop.stop();
   }
-  private draw = (now: number): void => {
-    this.frame = 0;
-    if (!this.visible()) return;
+  private draw = (now: number): boolean => {
+    if (!this.visible()) return false;
     const gl = this.gl,
       w = this.stage.offsetWidth,
       h = this.stage.offsetHeight;
-    if (!w || !h) return;
+    if (!w || !h) return false;
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
+      this.dirty = true;
     }
     gl.viewport(0, 0, w, h);
     gl.clearColor(0, 0, 0, 0);
@@ -176,6 +196,34 @@ export class NativeCatalogFlow {
     gl.enableVertexAttribArray(texcoord);
     gl.vertexAttribPointer(texcoord, 2, gl.FLOAT, false, 16, 8);
     this.uniform('time', (now - this.born) / 1000);
+    if (this.dirty) this.updateGeometry(w, h);
+    for (const { flow, vertices, color } of this.slots) {
+      gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.DYNAMIC_DRAW);
+      for (const [key, value] of Object.entries(flow.material.values)) this.uniform(key, value);
+      this.uniform('tint', color);
+      for (const [index, key] of ['_BaseTex', '_MaskTex'].entries()) {
+        const texture = flow.material.textures[key]?.image.url;
+        gl.activeTexture(gl.TEXTURE0 + index);
+        gl.bindTexture(
+          gl.TEXTURE_2D,
+          texture ? (this.textures.get(texture) ?? this.white) : this.white,
+        );
+        const uniform = this.uniforms.get(key);
+        if (uniform) gl.uniform1i(uniform.location, index);
+      }
+      gl.blendFuncSeparate(
+        gl.SRC_ALPHA,
+        flow.material.values._Dst === 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA,
+        gl.ONE,
+        gl.ONE_MINUS_SRC_ALPHA,
+      );
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+    return this.slots.length > 0;
+  };
+  private updateGeometry(w: number, h: number): void {
+    this.dirty = false;
+    this.slots = [];
     const parents = new Map<HTMLElement, { matrix: DOMMatrix; alpha: number }>();
     const world = (node: HTMLElement | null): { matrix: DOMMatrix; alpha: number } => {
       if (!node || node === this.root || node === this.stage)
@@ -221,33 +269,15 @@ export class NativeCatalogFlow {
         ...point(width, 0, 1, 1),
         ...point(width, height, 1, 0),
       ];
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
-      for (const [key, value] of Object.entries(flow.material.values)) this.uniform(key, value);
       const color = [...flow.color];
       color[3] *= parent.alpha * Number(getComputedStyle(node).opacity);
-      this.uniform('tint', color);
-      for (const [index, key] of ['_BaseTex', '_MaskTex'].entries()) {
-        const texture = flow.material.textures[key]?.image.url;
-        gl.activeTexture(gl.TEXTURE0 + index);
-        gl.bindTexture(
-          gl.TEXTURE_2D,
-          texture ? (this.textures.get(texture) ?? this.white) : this.white,
-        );
-        const uniform = this.uniforms.get(key);
-        if (uniform) gl.uniform1i(uniform.location, index);
-      }
-      gl.blendFuncSeparate(
-        gl.SRC_ALPHA,
-        flow.material.values._Dst === 1 ? gl.ONE : gl.ONE_MINUS_SRC_ALPHA,
-        gl.ONE,
-        gl.ONE_MINUS_SRC_ALPHA,
-      );
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
+      if (color[3] > 0) this.slots.push({ flow, vertices: new Float32Array(vertices), color });
     }
-    this.frame = requestAnimationFrame(this.draw);
-  };
+  }
   dispose(): void {
     this.stop();
+    this.observer.disconnect();
+    this.root.removeEventListener('scroll', this.invalidate, true);
     for (const texture of this.textures.values()) this.gl.deleteTexture(texture);
     this.gl.deleteTexture(this.white);
     this.gl.deleteBuffer(this.buffer);

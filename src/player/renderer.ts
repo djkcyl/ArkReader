@@ -366,7 +366,7 @@ export class StageRenderer {
     size = 24,
     speaker = false,
   ): DialogLines {
-    const pixels = Math.round(this.canvas.clientWidth * Math.min(window.devicePixelRatio || 1, 3));
+    const pixels = this.renderSize()[0];
     const scale = (pixels || this.canvas.width) / 1280;
     const cached = this.dialogLayouts.find(
       (e) =>
@@ -654,13 +654,21 @@ export class StageRenderer {
     else c.drawImage(drawable, left, top, w, h);
     c.restore();
   }
+  private renderSize(): [number, number] {
+    const w = this.canvas.clientWidth,
+      h = this.canvas.clientHeight;
+    // Full-screen DPR 3 used to multiply every filter and render target by nine.
+    // Bound the scene's pixel budget; DOM controls keep the screen's native DPI.
+    const mobile = !this.desktopGraphics || matchMedia('(pointer: coarse)').matches;
+    const budget = mobile ? 1920 * 1080 : 3840 * 2160;
+    const ratio = Math.min(window.devicePixelRatio || 1, 3, Math.sqrt(budget / Math.max(1, w * h)));
+    return [Math.max(1, Math.round(w * ratio)), Math.max(1, Math.round(h * ratio))];
+  }
   draw(player: StoryPlayer, hideUI = false): void {
     if (this.readerMovieCanvas) this.readerMovieCanvas.hidden = true;
     this.particleRenderer?.beginFrame();
     this.renderTime = player.time;
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, 3);
-    const width = Math.max(1, Math.round(this.canvas.clientWidth * pixelRatio)),
-      height = Math.max(1, Math.round(this.canvas.clientHeight * pixelRatio));
+    const [width, height] = this.renderSize();
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;

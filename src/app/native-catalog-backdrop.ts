@@ -13,6 +13,7 @@ interface BackdropFrame {
   ready: Promise<void>;
   began?: number;
   disposed: boolean;
+  settled: boolean;
 }
 /** The chapter image uses the client's banner-wipe material, not a plain tinted bitmap. */
 export class NativeCatalogBackdrop {
@@ -107,7 +108,14 @@ export class NativeCatalogBackdrop {
       entryIndex: clip ? 0 : null,
     };
     this.references.set(key, (this.references.get(key) ?? 0) + 1);
-    const frame: BackdropFrame = { canvas, effect, key, ready: Promise.resolve(), disposed: false };
+    const frame: BackdropFrame = {
+      canvas,
+      effect,
+      key,
+      ready: Promise.resolve(),
+      disposed: false,
+      settled: false,
+    };
     frame.ready = this.loading
       .then(async () => {
         if (!frame.disposed) await this.renderer.load(profile);
@@ -143,14 +151,31 @@ export class NativeCatalogBackdrop {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.scale(canvas.width / 1280, canvas.height / 720);
     this.renderer.draw(ctx, effect, (now - frame.began!) / 1000);
+    // The official banner-wipe material has no running UV speeds. Preserve its
+    // final frame after the transition instead of repainting a static CG forever.
+    frame.settled = effect.entryIndex === null || effect.entry >= 1;
   }
   private draw = (now: number): void => {
     this.frame = 0;
     if (!this.active()) return;
     for (const frame of this.frames)
-      if (frame.began !== undefined && !frame.disposed && frame.canvas.isConnected)
+      if (
+        frame.began !== undefined &&
+        !frame.disposed &&
+        !frame.settled &&
+        frame.canvas.isConnected
+      )
         this.drawFrame(frame, now);
-    if (this.frames.size) this.frame = requestAnimationFrame(this.draw);
+    if (
+      [...this.frames].some(
+        (frame) =>
+          frame.began !== undefined &&
+          !frame.settled &&
+          !frame.disposed &&
+          frame.canvas.isConnected,
+      )
+    )
+      this.frame = requestAnimationFrame(this.draw);
   };
   release(root?: HTMLElement): void {
     for (const frame of [...this.frames])

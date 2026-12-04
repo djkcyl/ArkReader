@@ -3,8 +3,9 @@ export function bindReviewJump(
   label: string,
   jump: () => void,
   dragged: () => boolean,
+  className = 'review-jump',
 ): void {
-  row.classList.add('review-jump');
+  row.classList.add(className);
   row.tabIndex = 0;
   row.setAttribute('role', 'button');
   row.setAttribute('aria-label', `跳转到：${label}`);

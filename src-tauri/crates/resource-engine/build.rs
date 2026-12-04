@@ -55,6 +55,21 @@ fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .canonicalize()
         .unwrap();
+    let interface: serde_json::Value = serde_json::from_slice(
+        &fs::read(manifest.join("assets/interface-ui.json")).expect("Packaged interface manifest"),
+    )
+    .expect("Valid packaged interface metadata");
+    let interface_bytes = fs::read(manifest.join("assets/interface-ui.bin"))
+        .expect("Package the common interface with tools/package-interface.mjs");
+    assert_eq!(
+        interface["format"], 1,
+        "Unsupported interface package format"
+    );
+    assert_eq!(
+        format!("{:x}", Sha256::digest(interface_bytes)),
+        interface["sha256"].as_str().expect("Interface checksum"),
+        "Packaged interface checksum mismatch"
+    );
     let mut inputs = Vec::new();
     for directory in ["src", "assets"] {
         let path = manifest.join(directory);
@@ -88,6 +103,8 @@ fn main() {
                     | "src/progress.rs"
                     | "src/story_cache.rs"
                     | "src/storage.rs"
+                    | "src/search.rs"
+                    | "src/search/index.rs"
                     | "src/session.rs"
                     | "src/runtime.rs"
                     | "src/native_catalog/resources.rs"
@@ -100,6 +117,10 @@ fn main() {
                     | "assets/historical-bindings.json.gz"
                     | "assets/historical-resources.md"
                     | "assets/compatibility_baseline.json"
+                    | "assets/interface-ui.json"
+                    | "assets/interface-ui.bin"
+                    | "src/ui/builtin.rs"
+                    | "src/ui/export.rs"
             )
         });
         if !administrative {

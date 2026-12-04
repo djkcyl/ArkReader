@@ -1,5 +1,6 @@
 import { HistoryView } from './player/history-view';
 import { audioLevels } from './app/audio-levels';
+import { FrameCadence } from './app/catalog-rendering';
 import { ScriptView } from './player/script-view';
 import { SkipView } from './player/skip-view';
 import { StoryVideo } from './player/video';
@@ -33,6 +34,7 @@ import { desktop, isNative, isMobile, isWeb, setDesktopPlaying } from './app/pla
 import { mountMobilePlatform } from './app/mobile';
 import { mountDesktopShell } from './app/desktop-shell';
 import { ResumePrompt } from './app/resume-prompt';
+import { searchScriptIdentity } from './core/story-search';
 import { confirmPlaybackWarnings } from './app/playback-notice';
 import { applicationLoadingView } from './app/loading-view';
 import { loadingProgress } from './app/loading-progress';
@@ -51,7 +53,7 @@ import { StoryCacheView } from './app/story-cache-view';
 import { ScriptCompatibilityError } from './core/script-compatibility';
 import { restorePosition, RestoringVideo, type PlaybackTarget } from './player/restore-position';
 import { RestoringAudio } from './player/restoring-audio';
-import { adoptStartupMusic } from './app/home-music-boot';
+import { warmRemainingUi } from './app/startup-ui';
 import { invoke } from '@tauri-apps/api/core';
 import './app/mobile.css';
 import { mountApplicationControls, syncApplicationControl } from './app/native-controls';
@@ -63,7 +65,6 @@ if (isNative && !document.getElementById('startup-root')) {
   await invoke('app_retry');
   await new Promise(() => {});
 }
-const startupMusic = isNative || isWeb ? adoptStartupMusic() : undefined;
 if (document.getElementById('startup-root')) {
   document.dispatchEvent(new Event('arkreader-startup-finished'));
   document.getElementById('startup-root')!.remove();
@@ -642,6 +643,8 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
     signal.throwIfAborted();
     const pack = await resources.task;
     signal.throwIfAborted();
+    if (target?.searchScript && target.searchScript !== searchScriptIdentity(pack.script))
+      throw Error('剧情脚本已更新，请返回目录重新搜索后再定位。');
     readingShelf.scriptSource(story, pack);
     loadingView.update({
       phase: 'decode',
@@ -880,6 +883,9 @@ function saveReadingProgress(): void {
     readingShelf.update(player.pack.id, player.viewingProgress.value, player.position);
   }
 }
+function setText(element: HTMLElement, text: string): void {
+  if (element.textContent !== text) element.textContent = text;
+}
 function sync(): void {
   if (!player) return;
   // A standalone replay has no battle scene. Acknowledge only its supported
@@ -893,7 +899,7 @@ function sync(): void {
   if (!scrubbing) {
     $<HTMLInputElement>('playback-seek').value = String(player.playbackPercent);
     syncApplicationControl($('playback-seek'));
-    $('playback-percent').textContent = `${player.playbackPercent}%`;
+    setText($('playback-percent'), `${player.playbackPercent}%`);
   }
   if ($('stage').classList.contains('reader-active') !== player.readerVisible)
     readerSelectable.reset();
@@ -903,8 +909,11 @@ function sync(): void {
   readerButton.hidden =
     player.theaterMode || player.finished || !!player.error || !player.readerAvailable;
   readerButton.disabled = !player.readerMode && !player.canRead;
-  readerButton.textContent = player.readerMode ? '退出阅读' : '阅读模式';
-  readerButton.setAttribute('aria-label', readerButton.textContent);
+  const readerLabel = player.readerMode ? '退出阅读' : '阅读模式';
+  if (readerButton.textContent !== readerLabel) {
+    readerButton.textContent = readerLabel;
+    readerButton.setAttribute('aria-label', readerLabel);
+  }
   const dialog = player.subtitle.visible
     ? player.subtitle.text
     : player.dialog.name + '：' + player.dialog.text;
@@ -912,20 +921,22 @@ function sync(): void {
     lastDialog = dialog;
     $('accessible-dialog').textContent = dialog;
   }
-  $('position').textContent = player.finished
-    ? '播放完成'
-    : `${Math.floor(player.time / 60)
-        .toString()
-        .padStart(2, '0')}:${Math.floor(player.time % 60)
-        .toString()
-        .padStart(2, '0')}`;
+  setText(
+    $('position'),
+    player.finished
+      ? '播放完成'
+      : `${Math.floor(player.time / 60)
+          .toString()
+          .padStart(2, '0')}:${Math.floor(player.time % 60)
+          .toString()
+          .padStart(2, '0')}`,
+  );
   setPromptVisible($('paused'), player.paused);
   const videoNeedsGesture = player.host.video?.needsGesture;
-  $('paused').querySelector('h2')!.textContent = videoNeedsGesture
-    ? '点击播放影片'
-    : sharedGesturePending
-      ? '剧情已就绪'
-      : '已暂停';
+  setText(
+    $('paused').querySelector('h2')!,
+    videoNeedsGesture ? '点击播放影片' : sharedGesturePending ? '剧情已就绪' : '已暂停',
+  );
   setControlLabel(
     $('resume'),
     videoNeedsGesture ? '播放影片' : sharedGesturePending ? '开始阅读' : '继续播放',
@@ -947,12 +958,17 @@ function sync(): void {
   $('stage').style.setProperty('--normal-auto-shift', player.canSkip ? '0cqw' : '10.15625cqw');
   setControlLabel($('pause'), player.paused ? '继续' : '暂停');
   $('auto').setAttribute('aria-pressed', String(isAuto));
-  $('auto').textContent = isAuto ? '自动 · 开' : '自动';
-  $('auto').setAttribute('aria-label', $('auto').textContent);
+  const autoLabel = isAuto ? '自动 · 开' : '自动';
+  if ($('auto').textContent !== autoLabel) {
+    $('auto').textContent = autoLabel;
+    $('auto').setAttribute('aria-label', autoLabel);
+  }
   $('auto').hidden = player.theaterMode || (!player.readerMode && !player.story.isAutoable);
   $('auto-speed').hidden = !isAuto || player.quickPlay || player.theaterMode || player.finished;
-  $('auto-speed').textContent =
-    (player.readerMode ? player.readerPlayback.speed : player.autoSpeedIndex) + 1 + '×';
+  setText(
+    $('auto-speed'),
+    (player.readerMode ? player.readerPlayback.speed : player.autoSpeedIndex) + 1 + '×',
+  );
   // _UpdateLogBtn depends on the Reader feature switch, not per-story eligibility.
   $('hide').hidden = player.theaterMode;
   $('log').hidden = player.theaterMode || player.readerEnabled;
@@ -985,10 +1001,20 @@ function sync(): void {
   readerSelectable.update();
   if (player.error) {
     $('error').hidden = false;
-    $('playback-error-message').textContent = player.error;
+    setText($('playback-error-message'), player.error);
   }
 }
+const playbackCadence = new FrameCadence();
 function frame(now: number): void {
+  if (!player || document.hidden) {
+    lastFrame = now;
+    playbackCadence.reset();
+    // Keep input edges sampled while the player is closed, without running its
+    // toolbar/notice queries on every display refresh underneath the catalogue.
+    nativeNavigation.update(now);
+    setTimeout(() => requestAnimationFrame(frame), 100);
+    return;
+  }
   quickNotice.update();
   keyboardQuick.update(now);
   quickPress.update(
@@ -999,7 +1025,14 @@ function frame(now: number): void {
       !document.querySelector('dialog[open]') &&
       (!quickPress.active || !!player.quickPlay),
   );
-  if (player && renderer && document.body.dataset.desktopPage !== 'audio') {
+  if (document.hidden) lastFrame = now;
+  if (
+    player &&
+    renderer &&
+    !document.hidden &&
+    document.body.dataset.desktopPage !== 'audio' &&
+    playbackCadence.due(now)
+  ) {
     const dt = lastFrame ? (now - lastFrame) / 1000 : 0;
     lastFrame = now;
     player.tick(dt);
@@ -1447,9 +1480,9 @@ const catalogView = new CatalogView(
   document.querySelector('.story-select')!,
   $<HTMLButtonElement>('start'),
   () => void loadCatalog(),
-  (story) => {
+  (story, target) => {
     if (story) {
-      if (!loading && !pendingPlayback && catalogView.selectForPlayback(story)) void start();
+      if (!loading && !pendingPlayback && catalogView.selectForPlayback(story)) void start(target);
     } else void requestPlayback();
   },
 );
@@ -1534,11 +1567,11 @@ if (isNative || isWeb)
   mountDesktopShell({
     leave: returnToLibrary,
     reload: loadCatalog,
-    music: startupMusic,
     suspendForAudio,
     previewUi: () => interfaceAudio.play('shell.default'),
   });
 if (isNative || isWeb) await mountApplicationControls();
 document.documentElement.dataset.arkreaderUi = 'ready';
 document.dispatchEvent(new Event('arkreader-ui-ready'));
+if (isNative || isWeb) warmRemainingUi();
 openSharedStory();

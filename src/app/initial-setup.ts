@@ -10,7 +10,7 @@ export async function initialSetup(): Promise<void> {
   const form = document.createElement('form');
   form.className = 'initial-setup';
   form.setAttribute('aria-labelledby', 'setup-heading');
-  form.innerHTML = `<p class="startup-kicker">WELCOME TO ARKREADER</p><h1 id="setup-heading">准备你的剧情档案</h1><p class="setup-intro">选择资源来源和阅读偏好，然后开始准备。</p><div class="setup-source"></div><div class="setup-preferences"><label>博士称呼<input id="setup-nickname" maxlength="40" autocomplete="off" placeholder="博士"></label><label class="setup-music"><input id="setup-music" type="checkbox">播放主页音乐</label></div><p class="setup-scope">首次准备会下载目录、基础界面、字体和封面。剧情画面与声音在打开剧情时按需加载。</p><p class="setup-error" role="alert"></p><div class="setup-actions"><button type="button" id="setup-quit">退出</button><button type="submit" id="setup-start">开始准备</button></div>`;
+  form.innerHTML = `<p class="startup-kicker">WELCOME TO ARKREADER</p><h1 id="setup-heading">准备你的剧情档案</h1><p class="setup-intro">选择资源来源和阅读偏好，然后开始准备。</p><div class="setup-source"></div><div class="setup-preferences"><label>博士称呼<input id="setup-nickname" maxlength="40" autocomplete="off" placeholder="博士"></label><label class="setup-music"><input id="setup-music" type="checkbox">播放主页音乐</label></div><p class="setup-scope">常用界面和操作音效已内置。首次准备会获取游戏字体、剧情索引、封面和公共资源，已下载内容会复用；章节画面与声音按需加载。</p><p class="setup-error" role="alert"></p><div class="setup-actions"><button type="button" id="setup-quit">退出</button><button type="submit" id="setup-start">开始准备</button></div>`;
   const picker = new ResourceSourcePicker(status.resourceSource, status.historicalResources);
   form.querySelector('.setup-source')!.append(picker.root);
   const nickname = form.querySelector<HTMLInputElement>('#setup-nickname')!;

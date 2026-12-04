@@ -23,8 +23,109 @@ struct Plan {
 pub struct Request {
     pub gallery: Option<String>,
     pub picture: Option<String>,
+    pub pictures: Option<BTreeSet<String>>,
+    #[serde(default)]
+    pub preview: bool,
+    pub preview_size: Option<u32>,
+    pub view: Option<View>,
+    pub video: Option<String>,
+    #[serde(default)]
+    pub background: bool,
+}
+#[derive(Deserialize)]
+pub struct View {
+    pub screen: Screen,
+    pub line: String,
+    pub set: Option<String>,
+    pub group: Option<String>,
+}
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Screen {
+    Lines,
+    Overall,
+    Detail,
+    Collaborations,
+    Gallery,
+    Inspect,
+    Stories,
 }
 impl Plan {
+    fn scope(&mut self, catalog: &Catalog, view: &View) -> Result<()> {
+        let selected_set = view
+            .set
+            .as_ref()
+            .and_then(|id| catalog.sets.get(id))
+            .or_else(|| {
+                catalog
+                    .sets
+                    .values()
+                    .find(|set| view.group.as_ref() == Some(&set.group))
+            });
+        let owner = selected_set.and_then(|set| {
+            catalog.lines.iter().find(|line| {
+                line.locations
+                    .iter()
+                    .any(|n| n.set.as_ref() == Some(&set.id))
+            })
+        });
+        let line = catalog
+            .lines
+            .iter()
+            .find(|line| line.id == view.line)
+            .context("Unknown storyline")?;
+        let line = if view.screen == Screen::Lines {
+            line
+        } else {
+            owner.unwrap_or(line)
+        };
+        let mut images = BTreeSet::new();
+        for line in &catalog.lines {
+            images.insert(line.icon.clone());
+            images.extend(line.abbr.iter().cloned());
+            images.extend(
+                line.locations
+                    .iter()
+                    .filter_map(|n| n.split_icon.as_ref())
+                    .map(|name| format!("arts/ui/mixstory/splits/{}", name.to_lowercase())),
+            );
+        }
+        if view.screen == Screen::Lines {
+            images.insert(line.background.clone());
+        }
+        for (id, set) in &catalog.sets {
+            let on_line = line.locations.iter().any(|n| n.set.as_ref() == Some(id));
+            let selected = selected_set.is_some_and(|selected| selected.id == *id);
+            if view.screen == Screen::Overall || on_line || selected {
+                images.insert(set.title.clone());
+            }
+            if view.screen == Screen::Overall
+                || (view.screen == Screen::Lines && on_line)
+                || selected
+            {
+                images.insert(set.kv.clone());
+                images.extend(set.deco.iter().chain(&set.background).cloned());
+                if view.screen == Screen::Lines {
+                    images.extend(set.scene.iter().cloned());
+                }
+            }
+        }
+        for (id, review) in &catalog.reviews {
+            if (view.screen == Screen::Stories && view.group.as_ref() == Some(id))
+                || (view.screen == Screen::Collaborations
+                    && catalog.collaborations.iter().any(|c| c.groups.contains(id)))
+            {
+                images.extend(review.image.iter().cloned());
+                if view.screen == Screen::Stories {
+                    images.extend(review.stories.values().filter_map(|s| s.image.clone()));
+                }
+            }
+        }
+        self.images.retain(|key| images.contains(key));
+        // Static posters are sufficient for entry; movies prepare after painting.
+        self.videos.clear();
+        Ok(())
+    }
     fn new(catalog: &Catalog, index: &crate::model::Index, historical: bool) -> Self {
         let mut images = BTreeSet::new();
         let mut videos = BTreeSet::new();
@@ -91,7 +192,14 @@ impl Plan {
 impl Engine {
     pub async fn start_native_catalog(self: &Arc<Self>, request: Request) -> Result<Arc<Progress>> {
         let version = self.current().await?;
-        let job = self.jobs.create(Kind::Catalog, false)?;
+        let job = self.jobs.create(
+            if request.background {
+                Kind::CatalogWarmup
+            } else {
+                Kind::Catalog
+            },
+            false,
+        )?;
         let engine = self.clone();
         let progress = job.clone();
         self.jobs.spawn(job.clone(), async move {
@@ -108,6 +216,13 @@ impl Engine {
         request: Request,
         job: Arc<Progress>,
     ) -> Result<Value> {
+        let preview_size = request
+            .preview
+            .then_some(request.preview_size.unwrap_or(960));
+        ensure!(
+            preview_size.is_none_or(|size| (256..=960).contains(&size)),
+            "Invalid gallery preview size"
+        );
         let catalog = self.native_catalog(&version).await?;
         let mut plan = Plan::new(&catalog, &version.index, version.archives.is_some());
         let all_image_bundles = plan
@@ -139,7 +254,16 @@ impl Engine {
                     .values()
                     .filter(|r| r.custom.is_some())
                     .count());
-        let layout = request.gallery.is_none();
+        let layout = request.gallery.is_none() && request.video.is_none();
+        if let Some(view) = &request.view {
+            plan.scope(&catalog, view)?;
+        }
+        if let Some(video) = &request.video {
+            ensure!(plan.videos.contains(video), "Unknown catalog movie");
+            plan.videos.retain(|key| key == video);
+            plan.images.clear();
+            plan.pictures.clear();
+        }
         if let Some(set) = &request.gallery {
             let rows = catalog
                 .galleries
@@ -148,24 +272,43 @@ impl Engine {
             let selected: BTreeSet<_> = rows
                 .iter()
                 .flat_map(|d| {
-                    d.pictures.iter().take(if request.picture.is_some() {
-                        usize::MAX
-                    } else {
-                        1
-                    })
+                    d.pictures.iter().take(
+                        if request.picture.is_some() || request.pictures.is_some() {
+                            usize::MAX
+                        } else {
+                            1
+                        },
+                    )
                 })
                 .filter(|p| request.picture.as_ref().is_none_or(|id| id == &p.id))
+                .filter(|p| {
+                    request
+                        .pictures
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&p.id))
+                })
                 .map(|p| p.id.as_str())
                 .collect();
             ensure!(
                 !selected.is_empty(),
                 "Gallery picture is not in this chapter"
             );
+            ensure!(
+                request
+                    .pictures
+                    .as_ref()
+                    .is_none_or(|ids| ids.len() == selected.len()),
+                "Gallery pictures are not in this chapter"
+            );
             plan.pictures.retain(|id, _| selected.contains(id.as_str()));
             plan.images.clear();
             plan.videos.clear();
         } else {
             ensure!(request.picture.is_none(), "Gallery chapter is required");
+            ensure!(
+                request.pictures.is_none() && !request.preview,
+                "Gallery chapter is required"
+            );
             plan.pictures.clear();
         }
         let mut custom = BTreeMap::new();
@@ -173,7 +316,12 @@ impl Engine {
         let mut summaries = BTreeMap::new();
         let mut archived_summaries = BTreeMap::new();
         if layout {
-            for review in catalog.reviews.values() {
+            for (group, review) in &catalog.reviews {
+                if request.view.as_ref().is_some_and(|view| {
+                    view.screen != Screen::Stories || view.group.as_ref() != Some(group)
+                }) {
+                    continue;
+                }
                 if let Some(key) = &review.custom {
                     if let Some(route) = version.index.routes.get(key) {
                         custom.insert(key.clone(), route.clone());
@@ -309,6 +457,7 @@ impl Engine {
                 .push(picture.clone());
         }
         if layout {
+            #[cfg(feature = "interface-export")]
             bundles.extend(presentation::BUNDLES.iter().map(|n| (*n).to_owned()));
             bundles.extend(
                 custom
@@ -372,46 +521,55 @@ impl Engine {
                 total,
                 "曲谱与章节详情",
             );
-            let mut own = presentation::BUNDLES
-                .iter()
-                .map(|n| (*n).to_owned())
-                .collect::<BTreeSet<_>>();
-            own.extend(planning::dependencies(&version.index, &own));
-            let signature = artifacts::fingerprint(&(
-                crate::RESOURCE_REVISION,
-                "native-catalog-layout-v3",
-                &version.client.identity.manifest_sha256,
-                own.iter()
-                    .map(|name| source.manifest.entries[name].content_identity())
-                    .collect::<Vec<_>>(),
-            ))?;
-            if let Some(value) = self.restore_catalog(&signature, &job).await? {
-                result["layout"] = value;
-            } else {
-                let names = own.into_iter().collect::<Vec<_>>();
-                let paths = source
-                    .prefetch(&names, 4)
-                    .await
-                    .context("下载原版目录预制体")?;
-                let inputs = names.into_iter().zip(paths).collect::<Vec<_>>();
-                let store = self.store.clone();
-                let cancel = job.cancel.clone();
-                let catalog_source = source.clone();
-                let _permit = self.decode.acquire().await?;
-                let mut value = crate::runtime::blocking(move || {
-                    presentation::prepare(&inputs, &store, &catalog_source, cancel)
-                })
-                .await?
-                .context("读取原版目录预制体")?;
-                let fonts = serde_json::from_value::<BTreeSet<String>>(value["fontNames"].clone())?;
-                value["fonts"] = json!(exporter.fonts(&fonts).await.context("准备原版目录字体")?);
-                value["navigation"] = presentation::navigation(&exporter)
-                    .await
-                    .context("准备原版目录导航")?;
-                self.store_catalog(&signature, &value, &job, keep)
-                    .await
-                    .context("保存原版目录界面缓存")?;
-                result["layout"] = value;
+            #[cfg(not(feature = "interface-export"))]
+            {
+                result["layout"] = crate::ui::builtin::catalog_layout(&self.store)?;
+            }
+            #[cfg(feature = "interface-export")]
+            {
+                let mut own = presentation::BUNDLES
+                    .iter()
+                    .map(|n| (*n).to_owned())
+                    .collect::<BTreeSet<_>>();
+                own.extend(planning::dependencies(&version.index, &own));
+                let signature = artifacts::fingerprint(&(
+                    crate::RESOURCE_REVISION,
+                    "native-catalog-layout-v3",
+                    &version.client.identity.manifest_sha256,
+                    own.iter()
+                        .map(|name| source.manifest.entries[name].content_identity())
+                        .collect::<Vec<_>>(),
+                ))?;
+                if let Some(value) = self.restore_catalog(&signature, &job).await? {
+                    result["layout"] = value;
+                } else {
+                    let names = own.into_iter().collect::<Vec<_>>();
+                    let paths = source
+                        .prefetch(&names, 4)
+                        .await
+                        .context("下载原版目录预制体")?;
+                    let inputs = names.into_iter().zip(paths).collect::<Vec<_>>();
+                    let store = self.store.clone();
+                    let cancel = job.cancel.clone();
+                    let catalog_source = source.clone();
+                    let _permit = self.decode.acquire().await?;
+                    let mut value = crate::runtime::blocking(move || {
+                        presentation::prepare(&inputs, &store, &catalog_source, cancel)
+                    })
+                    .await?
+                    .context("读取原版目录预制体")?;
+                    let fonts =
+                        serde_json::from_value::<BTreeSet<String>>(value["fontNames"].clone())?;
+                    value["fonts"] =
+                        json!(exporter.fonts(&fonts).await.context("准备原版目录字体")?);
+                    value["navigation"] = presentation::navigation(&exporter)
+                        .await
+                        .context("准备原版目录导航")?;
+                    self.store_catalog(&signature, &value, &job, keep)
+                        .await
+                        .context("保存原版目录界面缓存")?;
+                    result["layout"] = value;
+                }
             }
         }
         done += usize::from(layout);
@@ -704,6 +862,7 @@ impl Engine {
             let signature = artifacts::fingerprint(&(
                 crate::RESOURCE_REVISION,
                 "catalog-gallery",
+                preview_size,
                 &pictures,
                 names
                     .iter()
@@ -740,7 +899,7 @@ impl Engine {
                         );
                         result.insert(
                             picture.id.clone(),
-                            gallery::export(&env, &store, &index, picture)?,
+                            gallery::export(&env, &store, &index, picture, preview_size)?,
                         );
                     }
                     Ok::<_, anyhow::Error>(json!(result))
@@ -781,8 +940,12 @@ impl Engine {
                     crate::runtime::blocking(move || gallery::part(&env, &route, &part)).await??,
                 );
             }
-            result["pictures"][&picture.id] =
-                serde_json::to_value(gallery::compose(&self.store, &picture, images)?)?;
+            result["pictures"][&picture.id] = serde_json::to_value(gallery::compose(
+                &self.store,
+                &picture,
+                images,
+                preview_size,
+            )?)?;
             done += 1;
         }
         ensure!(

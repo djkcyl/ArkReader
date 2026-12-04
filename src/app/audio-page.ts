@@ -55,6 +55,8 @@ export class AudioPage {
         !document.querySelector('dialog[open],#home-music-panel[data-open="true"]')
       ) {
         event.preventDefault();
+        if (event.isTrusted)
+          this.back.dispatchEvent(new Event('native-ui-activate', { bubbles: true }));
         returnToLibrary();
       }
     });

@@ -138,7 +138,11 @@ export class ScriptView {
       )
         return;
       event.preventDefault();
-      if (!event.repeat) this.setOpen(!this.opened);
+      if (!event.repeat) {
+        if (event.isTrusted)
+          this.toggle.dispatchEvent(new Event('native-ui-activate', { bubbles: true }));
+        this.setOpen(!this.opened);
+      }
     });
   }
   clear(): void {

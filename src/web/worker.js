@@ -29,10 +29,22 @@ self.onmessage = async ({ data }) => {
     try {
       const create = (await import(/* @vite-ignore */ new URL('arkreader-web.js', data.base).href))
         .default;
-      module = await create({
-        locateFile: (name) => new URL(name, data.base).href,
-        printErr: (message) => console.warn(message),
-      });
+      const [runtime, interfaceBytes] = await Promise.all([
+        create({
+          locateFile: (name) => new URL(name, data.base).href,
+          printErr: (message) => console.warn(message),
+        }),
+        (async () => {
+          const response = await fetch(
+            new URL('../../' + import.meta.env.VITE_INTERFACE_PATH, data.base),
+          );
+          if (!response.ok) throw Error('内置界面下载失败，请重试。');
+          return new Uint8Array(await response.arrayBuffer());
+        })(),
+      ]);
+      module = runtime;
+      module.FS.mkdirTree('/builtin');
+      module.FS.writeFile('/builtin/interface-ui.bin', interfaceBytes);
       storage = await mountStorage(module.FS);
       module.arkStorage = storage;
       module.arkNet = browserNetwork(module);

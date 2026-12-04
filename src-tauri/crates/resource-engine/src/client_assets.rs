@@ -147,6 +147,12 @@ impl ClientAssets {
             ..self.clone()
         }
     }
+    pub fn allow_downloads(&self) -> Self {
+        Self {
+            allow_network: true,
+            ..self.clone()
+        }
+    }
     fn trace(
         &self,
         name: &str,
@@ -392,9 +398,11 @@ impl ClientAssets {
             let name = name.to_owned();
             async move {
                 let _slot=tokio::select!{biased;_=this.cancel.cancelled()=>return Err(anyhow::Error::from(Error::Cancelled)),s=this.slots.clone().acquire_owned()=>s?};
-                let bytes=this.archive.read_member(&this.client,&part,&this.cancel).await?;
-                let total=done.fetch_add(part.compressed,Ordering::Relaxed)+part.compressed;
-                this.trace(&name,TransferState::Downloading,Some(total),Some(false));
+                let progress = |bytes| {
+                    let total=done.fetch_add(bytes,Ordering::Relaxed)+bytes;
+                    this.trace(&name,TransferState::Downloading,Some(total),Some(false));
+                };
+                let bytes=this.archive.read_member_progress(&this.client,&part,&this.cancel,&progress).await?;
                 Ok::<_,anyhow::Error>(bytes)
             }
         }).buffered(4);

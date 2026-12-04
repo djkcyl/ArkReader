@@ -41,6 +41,53 @@ pub struct Index {
     pub entries: Binding,
 }
 
+impl Index {
+    pub fn table_route(&self, name: &str) -> anyhow::Result<&Route> {
+        let mut routes = self
+            .routes
+            .iter()
+            .filter(|(key, _)| {
+                key.strip_prefix("gamedata/excel/")
+                    .is_some_and(|key| crate::index::table_name(key, name))
+            })
+            .map(|(_, route)| route);
+        let route = routes
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("Missing official table: {name}"))?;
+        anyhow::ensure!(routes.next().is_none(), "Ambiguous official table: {name}");
+        Ok(route)
+    }
+
+    /// Only the referenced objects and their source packages invalidate metadata.
+    pub fn resource_identity(&self, routes: &[&Route]) -> anyhow::Result<String> {
+        let mut bundles = routes
+            .iter()
+            .map(|r| r.bundle.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        bundles.extend(crate::planning::dependencies(self, &bundles));
+        let contents = bundles
+            .iter()
+            .map(|name| {
+                self.source
+                    .entries
+                    .get(name)
+                    .map(|entry| (name, entry.content_identity()))
+                    .ok_or_else(|| anyhow::anyhow!("Missing resource dependency: {name}"))
+            })
+            .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
+        crate::artifacts::fingerprint(&(
+            crate::RESOURCE_REVISION,
+            self.source.platform,
+            routes,
+            contents,
+        ))
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/unit/catalog-cache.rs"]
+mod catalog_cache_tests;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewGroup {

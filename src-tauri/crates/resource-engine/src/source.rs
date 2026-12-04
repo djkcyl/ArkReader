@@ -48,7 +48,7 @@ impl Origin {
         *self == Self::Official
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Download {
     pub url: String,
     // PRTS addresses the extracted bundle, while the HTTP body is its ZIP archive.
@@ -83,7 +83,7 @@ impl Entry {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub platform: Platform,
@@ -268,8 +268,24 @@ async fn discover_official(
     ))
 }
 
-pub async fn official(timeout: Duration, cancel: &CancellationToken) -> Result<Manifest> {
+pub async fn official(
+    timeout: Duration,
+    cancel: &CancellationToken,
+    cached: Option<&Manifest>,
+) -> Result<Manifest> {
     let (version, base) = discover_official(timeout, cancel).await?;
+    // The version endpoint still runs on every start. Reuse the verified full
+    // manifest only for that exact publisher resource and client version.
+    if let Some(saved) = cached.filter(|saved| {
+        saved.origin == Origin::Official
+            && saved.version == version.resource_version
+            && saved.client_version == version.client_version
+            && !saved.entries.is_empty()
+    }) {
+        let mut manifest = saved.clone();
+        manifest.base_url = base;
+        return Ok(manifest);
+    }
     let client = client()?;
     let raw = json(
         &client,
@@ -349,6 +365,20 @@ impl Source {
             observer: None,
             ..self.clone()
         }
+    }
+    pub fn allow_downloads(&self, manifest: Manifest) -> Result<Self> {
+        ensure!(
+            self.manifest.platform == manifest.platform
+                && self.manifest.origin == manifest.origin
+                && self.manifest.entries == manifest.entries
+                && self.manifest.downloads == manifest.downloads,
+            "Cannot reuse verification state for another resource manifest"
+        );
+        https(&manifest.base_url)?;
+        Ok(Self {
+            manifest: Arc::new(manifest),
+            ..self.clone()
+        })
     }
     pub fn transfer_key(&self, name: &str) -> String {
         format!("bundle:{}:{name}", self.manifest.version)

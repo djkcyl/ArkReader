@@ -15,6 +15,7 @@ export interface SourceStatus {
   historicalResources?: boolean;
   historicalResourceError?: string | null;
   historicalResourceNotice?: string | null;
+  resourceUpdate?: { state: string };
 }
 let pickerId = 0;
 
@@ -115,6 +116,7 @@ export function mountResourceSource(parent: Element): void {
     current: ResourceSource,
     currentHistorical = false,
     failedHistory = false,
+    availableUpdate = false,
     running = false,
     loading = false;
   const sync = () => {
@@ -123,7 +125,8 @@ export function mountResourceSource(parent: Element): void {
       !picker ||
       (picker.value === current &&
         picker.historicalResources === currentHistorical &&
-        !failedHistory);
+        !failedHistory &&
+        !availableUpdate);
     if (picker) picker.disabled = running;
   };
   const load = async () => {
@@ -139,6 +142,7 @@ export function mountResourceSource(parent: Element): void {
         : '';
       currentHistorical = status.historicalResources === true;
       failedHistory = !!status.historicalResourceError;
+      availableUpdate = status.resourceUpdate?.state === 'available';
       if (status.historicalResourceError)
         message.textContent = `历史补齐未完成：${status.historicalResourceError}。可重新加载后再试。`;
       else if (status.historicalResourceNotice)
@@ -156,6 +160,15 @@ export function mountResourceSource(parent: Element): void {
   details.addEventListener('toggle', () => {
     if (details.open) void load();
   });
+  const versionChanged = (event: Event) => {
+    if (!details.isConnected) {
+      document.removeEventListener('arkreader-resource-version', versionChanged);
+      return;
+    }
+    availableUpdate = (event as CustomEvent).detail?.state === 'available';
+    sync();
+  };
+  document.addEventListener('arkreader-resource-version', versionChanged);
   form.onsubmit = (event) => {
     event.preventDefault();
     if (button.disabled || !picker) return;
