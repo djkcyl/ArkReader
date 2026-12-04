@@ -47,23 +47,15 @@
 }
 .search-range-row {
   display: grid;
-  grid-template-columns: 4em minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   align-items: start;
   font-size: 12px;
 }
 .search-range-label {
-  padding-top: 10px;
-  text-align: right;
-  color: #526873;
-}
-.mobile-app .search-range-row {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
-}
-.mobile-app .search-range-label {
   padding: 0 3px;
   text-align: left;
+  color: #526873;
 }
 .search-range-note {
   margin: 0;
@@ -283,14 +275,6 @@
   flex-basis: 100%;
 }
 @container (max-width: 740px) {
-  .search-range-row {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 4px;
-  }
-  .search-range-label {
-    padding: 0 3px;
-    text-align: left;
-  }
   .search-hit-heading {
     grid-template-columns: minmax(0, 1fr);
   }
