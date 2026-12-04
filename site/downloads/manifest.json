@@ -1,0 +1,165 @@
+{
+  "schema": 1,
+  "version": "1.5.0",
+  "packages": [
+    {
+      "id": "windows-x64-portable.zip",
+      "name": "ArkReader-1.5.0-windows-x64-portable.zip",
+      "size": 17753612,
+      "sha256": "c6a3955cbf42653377be146356f08fa583452370dee72ab2fe86074933c1bd30",
+      "parts": [
+        {
+          "path": "c6a3955cbf42653377be146356f08fa583452370dee72ab2fe86074933c1bd30/000.bin",
+          "size": 17753612,
+          "sha256": "c6a3955cbf42653377be146356f08fa583452370dee72ab2fe86074933c1bd30"
+        }
+      ]
+    },
+    {
+      "id": "windows-x64-setup.exe",
+      "name": "ArkReader-1.5.0-windows-x64-setup.exe",
+      "size": 14189301,
+      "sha256": "97f919ec882b09255650c3adf112092ae4b5d2fb151856f49ba5350b27b899d7",
+      "parts": [
+        {
+          "path": "97f919ec882b09255650c3adf112092ae4b5d2fb151856f49ba5350b27b899d7/000.bin",
+          "size": 14189301,
+          "sha256": "97f919ec882b09255650c3adf112092ae4b5d2fb151856f49ba5350b27b899d7"
+        }
+      ]
+    },
+    {
+      "id": "macos-arm64-app.zip",
+      "name": "ArkReader-1.5.0-macos-arm64-app.zip",
+      "size": 15454786,
+      "sha256": "9bd9e1d9652470e059fdea995cfbd87f5763c5669f01f8223f63286d1cbf8b4e",
+      "parts": [
+        {
+          "path": "9bd9e1d9652470e059fdea995cfbd87f5763c5669f01f8223f63286d1cbf8b4e/000.bin",
+          "size": 15454786,
+          "sha256": "9bd9e1d9652470e059fdea995cfbd87f5763c5669f01f8223f63286d1cbf8b4e"
+        }
+      ]
+    },
+    {
+      "id": "macos-arm64.dmg",
+      "name": "ArkReader-1.5.0-macos-arm64.dmg",
+      "size": 15487630,
+      "sha256": "5f6cca420a5ddc965dca67001da4e11c93794d4304d5ea998f660a4bbc2e4d5a",
+      "parts": [
+        {
+          "path": "5f6cca420a5ddc965dca67001da4e11c93794d4304d5ea998f660a4bbc2e4d5a/000.bin",
+          "size": 15487630,
+          "sha256": "5f6cca420a5ddc965dca67001da4e11c93794d4304d5ea998f660a4bbc2e4d5a"
+        }
+      ]
+    },
+    {
+      "id": "linux-x64.AppImage",
+      "name": "ArkReader-1.5.0-linux-x64.AppImage",
+      "size": 164022776,
+      "sha256": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507",
+      "parts": [
+        {
+          "path": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507/000.bin",
+          "size": 20000000,
+          "sha256": "67fa75d1b5fe4c68477302f2e2e7b9cc6e059151f450094bca084d71198feeb7"
+        },
+        {
+          "path": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507/001.bin",
+          "size": 20000000,
+          "sha256": "56aba50558e4df88a38006b40adb716432b37efe2ce7a3441adf54e911b7b9bf"
+        },
+        {
+          "path": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507/002.bin",
+          "size": 20000000,
+          "sha256": "fca5874449f53223a0f372cbe4341411e8e3590b03d74b33d11e928ae8a66014"
+        },
+        {
+          "path": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507/003.bin",
+          "size": 20000000,
+          "sha256": "2a7fb7307435a668fc680544b0bd17975dd653faaf96623eb630969d68b96ce4"
+        },
+        {
+          "path": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507/004.bin",
+          "size": 20000000,
+          "sha256": "1a15632d36b70445fdd2d8d61ed1969d747d8b31f6ed489ee081dc2f45ffe088"
+        },
+        {
+          "path": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507/005.bin",
+          "size": 20000000,
+          "sha256": "616b0f3ad01f3349c011a898580af282e1407fc13e89426b40f8eda5072f070d"
+        },
+        {
+          "path": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507/006.bin",
+          "size": 20000000,
+          "sha256": "e3d097ebb81495158157500b5ff32656651f3a705df65dc5939ae623214bbea6"
+        },
+        {
+          "path": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507/007.bin",
+          "size": 20000000,
+          "sha256": "da797bbf628de0b9e4f2ceaa03be0fbd6dfb09f8f49dd87aa20bb92077433e74"
+        },
+        {
+          "path": "c8b072a7fd06d840c74062aea0d98ac7d0cbea3e30c99f573fb313920219e507/008.bin",
+          "size": 4022776,
+          "sha256": "b4e9b735bd669ea057c82070ddb38d6e5b155060d7daa655e398af16da637f45"
+        }
+      ]
+    },
+    {
+      "id": "linux-x64.deb",
+      "name": "ArkReader-1.5.0-linux-x64.deb",
+      "size": 17910546,
+      "sha256": "e342e1457a34668decbe799ba48ebe277decb43eb5fd109fa19e2865679acda9",
+      "parts": [
+        {
+          "path": "e342e1457a34668decbe799ba48ebe277decb43eb5fd109fa19e2865679acda9/000.bin",
+          "size": 17910546,
+          "sha256": "e342e1457a34668decbe799ba48ebe277decb43eb5fd109fa19e2865679acda9"
+        }
+      ]
+    },
+    {
+      "id": "android-arm64.apk",
+      "name": "ArkReader-1.5.0-android-arm64.apk",
+      "size": 16890362,
+      "sha256": "fa5c4d9cf4c88823611d2756d43dc05f2e360f09e2bf69d634d0dd823bbc1e8b",
+      "parts": [
+        {
+          "path": "fa5c4d9cf4c88823611d2756d43dc05f2e360f09e2bf69d634d0dd823bbc1e8b/000.bin",
+          "size": 16890362,
+          "sha256": "fa5c4d9cf4c88823611d2756d43dc05f2e360f09e2bf69d634d0dd823bbc1e8b"
+        }
+      ]
+    },
+    {
+      "id": "android-universal.apk",
+      "name": "ArkReader-1.5.0-android-universal.apk",
+      "size": 64179059,
+      "sha256": "c0821f45997f588f55c20945349b791dd7f47e206f5d30551553e7125f8d2519",
+      "parts": [
+        {
+          "path": "c0821f45997f588f55c20945349b791dd7f47e206f5d30551553e7125f8d2519/000.bin",
+          "size": 20000000,
+          "sha256": "1f9ca8b7220fb63997e97d2134648d43b150afa999635b2cc0a38ce116d93e41"
+        },
+        {
+          "path": "c0821f45997f588f55c20945349b791dd7f47e206f5d30551553e7125f8d2519/001.bin",
+          "size": 20000000,
+          "sha256": "a3134f549b75f0532b7c06a5b5042ad781bbd3a69a6c337d06a66b71267f3335"
+        },
+        {
+          "path": "c0821f45997f588f55c20945349b791dd7f47e206f5d30551553e7125f8d2519/002.bin",
+          "size": 20000000,
+          "sha256": "780eb016844027976fb7e5a475fedd13b9c50fbc60ea0406263efa28f5cef2b5"
+        },
+        {
+          "path": "c0821f45997f588f55c20945349b791dd7f47e206f5d30551553e7125f8d2519/003.bin",
+          "size": 4179059,
+          "sha256": "d72afdf970d1eb625cb2938404d931e3f0fc1e7751a23ab883bdde8a239640c5"
+        }
+      ]
+    }
+  ]
+}
