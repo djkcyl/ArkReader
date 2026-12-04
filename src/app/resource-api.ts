@@ -3,7 +3,15 @@ import { invoke } from '@tauri-apps/api/core';
 import { isMobile, isNative } from './platform';
 export interface OperationStatus<T = unknown> {
   id: string;
-  kind: 'import' | 'prepare' | 'cache' | 'home-music' | 'catalog' | 'storage' | 'search';
+  kind:
+    | 'import'
+    | 'prepare'
+    | 'cache'
+    | 'home-music'
+    | 'catalog'
+    | 'storage'
+    | 'search'
+    | 'search-index';
   state: 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
   running: boolean;
   phase: string;
@@ -61,7 +69,8 @@ export async function resourceRequest<T>(
   }
   const response = await fetch(url, {
     signal,
-    keepalive: url === '/api/resources/release' || url.endsWith('/cancel'),
+    keepalive:
+      url === '/api/resources/release' || url === '/api/search/pause' || url.endsWith('/cancel'),
     ...(body === undefined
       ? {}
       : {
@@ -94,25 +103,46 @@ const preparationLanes = [Promise.resolve(), Promise.resolve()];
 let searchLane = Promise.resolve();
 let searchIdleTimer: ReturnType<typeof setTimeout> | undefined;
 /** Text indexing has its own queue so cancellation cannot hold up music or artwork. */
-export function searchStories<T>(
+export async function searchStories<T>(
   body: unknown,
   signal: AbortSignal,
   progress: (state: OperationStatus<T>) => void,
+  follow = true,
 ): Promise<T> {
   clearTimeout(searchIdleTimer);
-  const task = searchLane.then(() => runPreparation<T>('/api/search', body, signal, progress));
-  searchLane = task.then(
-    () => {},
-    () => {},
-  );
-  void searchLane.then(() => {
+  let first = true;
+  let polls = 0;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const payload = { ...(body as Record<string, unknown>), ...(!first ? { retry: false } : {}) };
+      const task = searchLane.then(() => runPreparation<T>('/api/search', payload, signal));
+      searchLane = task.then(
+        () => {},
+        () => {},
+      );
+      const result = await task;
+      signal.throwIfAborted();
+      const snapshot = result as T & { complete: boolean; indexing: OperationStatus | null };
+      if (snapshot.indexing) progress({ ...snapshot.indexing, result });
+      if (!follow || snapshot.complete || !snapshot.indexing?.running) return result;
+      first = false;
+      await waitForPoll(polls++ < 3 ? 50 : 350, signal);
+    }
+  } finally {
     clearTimeout(searchIdleTimer);
     // The Web engine sleeps when idle; wake it once to release its search corpus.
     searchIdleTimer = setTimeout(() => {
       void resourceRequest('/api/search/release', {}).catch(() => {});
     }, 121000);
-  });
-  return task;
+  }
+}
+export function pauseSearchIndex(): void {
+  const task = searchLane.then(() => resourceRequest('/api/search/pause', {}));
+  searchLane = task.then(
+    () => {},
+    () => {},
+  );
 }
 const liveLeases = new Map<string, () => void>();
 const liveOperations = new Map<string, () => void>();
@@ -146,6 +176,7 @@ export function releasePreparedResources(value: unknown): void {
 window.addEventListener('pagehide', () => {
   for (const cancel of liveOperations.values()) cancel();
   for (const release of [...liveLeases.values()]) release();
+  void resourceRequest('/api/search/pause', {}).catch(() => {});
 });
 
 /** Keep foreground preparation ordered, including cancellation of the previous job. */

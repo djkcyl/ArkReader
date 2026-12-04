@@ -47,6 +47,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/catalog", get(catalog))
         .route("/api/search", post(search))
         .route("/api/search/release", post(release_search))
+        .route("/api/search/pause", post(pause_search))
         .route("/api/native-catalog", get(native_catalog))
         .route("/api/native-catalog/prepare", post(prepare_native_catalog))
         .route("/api/profile", get(profile))
@@ -225,6 +226,9 @@ async fn search(
 async fn release_search(State(engine): Shared) -> Result<Json<Value>> {
     engine.current().await?.search.release_idle();
     Ok(Json(json!({"released":true})))
+}
+async fn pause_search(State(engine): Shared) -> Result<Json<Value>> {
+    Ok(Json(engine.pause_search_index().await?))
 }
 async fn profile(State(engine): Shared) -> Result<Json<Value>> {
     Ok(Json(engine.current().await?.base.profile.clone()))

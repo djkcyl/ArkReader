@@ -18,11 +18,15 @@ pub enum Kind {
     Catalog,
     CatalogWarmup,
     Search,
+    SearchIndex,
     Storage,
 }
 impl Kind {
     pub fn background(self) -> bool {
-        matches!(self, Self::HomeMusic | Self::CatalogWarmup | Self::Search)
+        matches!(
+            self,
+            Self::HomeMusic | Self::CatalogWarmup | Self::Search | Self::SearchIndex
+        )
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -227,7 +231,7 @@ impl Progress {
     }
     fn budgets(&self, phase: Phase) -> (f64, f64) {
         match self.kind {
-            Kind::Search => match phase {
+            Kind::Search | Kind::SearchIndex => match phase {
                 Phase::Index => (0.0, 0.99),
                 Phase::Ready => (1.0, 1.0),
                 _ => (0.0, 0.0),

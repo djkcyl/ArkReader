@@ -48,6 +48,7 @@ struct Metadata {
     entries: Vec<Entry>,
     speakers: Vec<Speaker>,
 }
+#[derive(Clone, Copy)]
 struct Term {
     key: u64,
     start: u32,
@@ -61,6 +62,7 @@ pub(super) struct Index {
     path: PathBuf,
     file: Mutex<Option<File>>,
     documents: u64,
+    live: Option<HashMap<u64, LivePosting>>,
     // One query only: pagination/range changes don't repeat matching or retain old queries.
     last: Mutex<Option<MatchCache>>,
 }
@@ -106,11 +108,38 @@ fn query_grams(word: &str) -> Vec<u64> {
     }
     values
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Posting {
     bytes: Vec<u8>,
     last: u32,
     count: u32,
+}
+#[derive(Default)]
+struct LivePosting {
+    body: Posting,
+    title: Posting,
+    speaker: Posting,
+}
+impl LivePosting {
+    fn push(&mut self, id: u32) {
+        if id >= SPEAKER {
+            self.speaker.push(id);
+        } else if id >= TITLE {
+            self.title.push(id);
+        } else {
+            self.body.push(id);
+        }
+    }
+    fn count(&self) -> u32 {
+        self.body.count + self.title.count + self.speaker.count
+    }
+    fn merged(&self) -> Posting {
+        let mut posting = self.body.clone();
+        for id in decode(&self.title.bytes).chain(decode(&self.speaker.bytes)) {
+            posting.push(id);
+        }
+        posting
+    }
 }
 impl Posting {
     fn push(&mut self, id: u32) {
@@ -160,6 +189,22 @@ fn intersect(left: &mut Vec<u32>, right: impl Iterator<Item = u32>) {
 }
 
 impl Index {
+    pub fn empty() -> Self {
+        Self {
+            meta: Metadata {
+                revision: String::new(),
+                entries: Vec::new(),
+                speakers: Vec::new(),
+            },
+            terms: Vec::new(),
+            postings: 0,
+            documents: 0,
+            path: PathBuf::new(),
+            file: Mutex::new(None),
+            last: Mutex::new(None),
+            live: None,
+        }
+    }
     pub fn open(path: &Path) -> Result<Self> {
         let raw = File::open(path)?;
         let size = raw.metadata()?.len();
@@ -224,6 +269,7 @@ impl Index {
             path: path.to_owned(),
             file: Mutex::new(None),
             documents,
+            live: None,
             last: Mutex::new(None),
         })
     }
@@ -289,13 +335,24 @@ impl Index {
         }
         Ok(lines)
     }
-    fn term(&self, key: u64) -> Option<&Term> {
+    fn term(&self, key: u64) -> Option<Term> {
+        if let Some(live) = &self.live {
+            return live.get(&key).map(|p| Term {
+                key,
+                start: 0,
+                len: 0,
+                count: p.count(),
+            });
+        }
         self.terms
             .binary_search_by_key(&key, |t| t.key)
             .ok()
-            .map(|i| &self.terms[i])
+            .map(|i| self.terms[i])
     }
     fn ids(&self, term: &Term) -> Result<Vec<u8>> {
+        if let Some(live) = &self.live {
+            return Ok(live[&term.key].merged().bytes);
+        }
         self.read(self.postings + term.start as u64, term.len as usize)
     }
     fn candidates(&self, word: &str, scope: Scope, cancel: &CancellationToken) -> Result<Vec<u32>> {
@@ -466,33 +523,54 @@ fn unpack(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(lz4_flex::decompress_size_prepended(bytes)?)
 }
 pub(super) struct Builder {
-    meta: Metadata,
-    terms: HashMap<u64, Posting>,
-    speakers: BTreeMap<String, Posting>,
+    index: Index,
+    speakers: BTreeMap<String, (usize, u32)>,
     blocks: tempfile::NamedTempFile,
     rows: u32,
 }
 impl Builder {
     pub fn new(path: &Path, revision: String) -> Result<Self> {
+        let blocks = tempfile::NamedTempFile::new_in(path.parent().context("索引目录缺失")?)?;
+        let mut index = Index::empty();
+        index.meta.revision = revision;
+        index.path = blocks.path().to_owned();
+        index.live = Some(HashMap::new());
         Ok(Self {
-            meta: Metadata {
-                revision,
-                entries: Vec::new(),
-                speakers: Vec::new(),
-            },
-            terms: HashMap::new(),
+            index,
             speakers: BTreeMap::new(),
-            blocks: tempfile::NamedTempFile::new_in(path.parent().context("索引目录缺失")?)?,
+            blocks,
             rows: 0,
         })
     }
+    pub fn index(&self) -> &Index {
+        &self.index
+    }
     fn insert(&mut self, text: &str, id: u32) {
         for key in grams(text) {
-            self.terms.entry(key).or_default().push(id);
+            self.index
+                .live
+                .as_mut()
+                .unwrap()
+                .entry(key)
+                .or_default()
+                .push(id);
         }
     }
     pub fn add(&mut self, id: String, identity: String, title: String, block: &[u8]) -> Result<()> {
-        let document: Document = serde_json::from_slice(&unpack(block)?)?;
+        self.add_document(
+            id,
+            identity,
+            title,
+            serde_json::from_slice(&unpack(block)?)?,
+        )
+    }
+    pub fn add_document(
+        &mut self,
+        id: String,
+        identity: String,
+        title: String,
+        document: Document,
+    ) -> Result<()> {
         let count = if document.error.is_some() {
             0
         } else {
@@ -502,16 +580,10 @@ impl Builder {
             self.rows.checked_add(count).is_some_and(|n| n < TITLE),
             "搜索索引过大"
         );
-        for (n, line) in document.lines.iter().take(count as usize).enumerate() {
-            let row = self.rows + n as u32;
-            self.insert(&line.text.to_lowercase(), row);
-            if !line.speaker.is_empty() {
-                self.speakers
-                    .entry(line.speaker.to_lowercase())
-                    .or_default()
-                    .push(row);
-            }
-        }
+        ensure!(
+            self.index.meta.entries.len() < TITLE as usize,
+            "搜索索引过大"
+        );
         let mut blocks = Vec::new();
         for chunk in document.lines[..count as usize].chunks(BLOCK_LINES) {
             let bytes = lz4_flex::compress_prepend_size(&serde_json::to_vec(chunk)?);
@@ -522,7 +594,39 @@ impl Builder {
                 size: u32::try_from(bytes.len())?,
             });
         }
-        self.meta.entries.push(Entry {
+        for (n, line) in document.lines.iter().take(count as usize).enumerate() {
+            let row = self.rows + n as u32;
+            self.insert(&line.text.to_lowercase(), row);
+            if !line.speaker.is_empty() {
+                let name = line.speaker.to_lowercase();
+                if !self.speakers.contains_key(&name) {
+                    let number = self.index.meta.speakers.len();
+                    ensure!(number < TITLE as usize, "发言人索引过大");
+                    self.insert(&name, SPEAKER | number as u32);
+                    self.index.meta.speakers.push(Speaker {
+                        name: name.clone(),
+                        rows: Vec::new(),
+                    });
+                    self.speakers.insert(name.clone(), (number, 0));
+                }
+                let (number, last) = self.speakers.get_mut(&name).unwrap();
+                let mut posting = Posting {
+                    bytes: Vec::new(),
+                    last: *last,
+                    count: 0,
+                };
+                posting.push(row);
+                self.index.meta.speakers[*number]
+                    .rows
+                    .extend_from_slice(&posting.bytes);
+                *last = row;
+            }
+        }
+        self.insert(
+            &title.to_lowercase(),
+            TITLE | self.index.meta.entries.len() as u32,
+        );
+        self.index.meta.entries.push(Entry {
             id,
             identity,
             title: title.to_lowercase(),
@@ -533,22 +637,19 @@ impl Builder {
             blocks,
         });
         self.rows += count;
+        *self.index.last.lock().unwrap() = None;
         Ok(())
     }
-    pub fn finish(mut self, path: &Path) -> Result<Index> {
-        // IDs enter every posting in ascending order, so gaps encode directly without sorting millions of rows.
-        for i in 0..self.meta.entries.len() {
-            self.insert(&self.meta.entries[i].title.clone(), TITLE | i as u32);
-        }
-        for (i, (name, rows)) in std::mem::take(&mut self.speakers).into_iter().enumerate() {
-            self.insert(&name, SPEAKER | i as u32);
-            self.meta.speakers.push(Speaker {
-                name,
-                rows: rows.bytes,
-            });
-        }
-        let metadata = lz4_flex::compress_prepend_size(&serde_json::to_vec(&self.meta)?);
-        let mut terms: Vec<_> = self.terms.into_iter().collect();
+    pub fn finish(&mut self, path: &Path) -> Result<Index> {
+        let metadata = lz4_flex::compress_prepend_size(&serde_json::to_vec(&self.index.meta)?);
+        let mut terms: Vec<_> = self
+            .index
+            .live
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|(key, p)| (*key, p.merged()))
+            .collect();
         terms.sort_unstable_by_key(|t| t.0);
         let postings_size: usize = terms.iter().map(|(_, p)| p.bytes.len()).sum();
         ensure!(postings_size <= u32::MAX as usize, "搜索索引过大");
@@ -577,6 +678,7 @@ impl Builder {
         let output = output.into_inner().map_err(|e| e.into_error())?;
         output.as_file().sync_all()?;
         output.persist(path).map_err(|e| e.error)?;
+        self.blocks.as_file_mut().seek(SeekFrom::End(0))?;
         Index::open(path)
     }
 }

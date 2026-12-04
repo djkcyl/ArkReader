@@ -1,6 +1,6 @@
 import type { CatalogData, CatalogStory } from '../player/catalog-view';
 import type { PlaybackTarget } from '../player/restore-position';
-import { searchStories } from './resource-api';
+import { searchStories, pauseSearchIndex, type OperationStatus } from './resource-api';
 import { SearchRangeFilter } from './search-range-filter';
 import type { SearchLine } from '../core/story-search';
 import { bindReviewJump } from '../player/review-jump';
@@ -22,6 +22,10 @@ interface Results {
   indexed: number;
   failures: { id: string; label: string; error: string }[];
   matches: Record<string, number>;
+  complete: boolean;
+  indexedTotal: number;
+  catalogTotal: number;
+  indexing: OperationStatus | null;
 }
 const PAGE_SIZE = 20;
 const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') => {
@@ -61,6 +65,7 @@ export class StorySearchView {
   private controls = node('div', '', 'search-controls');
   private pages = node('div', '', 'search-pages');
   private feedback = node('div');
+  private cards = new Map<string, { signature: string; node: HTMLElement }>();
   private cancel = button('暂停搜索', () => {
     this.stop();
     this.status.textContent = '正文搜索已暂停，已准备的索引会保留。';
@@ -105,7 +110,7 @@ export class StorySearchView {
       node('summary', '搜索说明'),
       node(
         'p',
-        '空格分隔多个关键词。同一段剧情的命中合并展示，点击台词可跳转，也可从头播放。正文覆盖各个分支；跳转遇到未选择的分支时会等待你选择。首次正文搜索准备文本索引，后续复用。',
+        '空格分隔多个关键词。同一段剧情的命中合并展示，点击台词可跳转，也可从头播放。正文覆盖各个分支；跳转遇到未选择的分支时会等待你选择。首次搜索边建立索引边显示结果，切换关键词和筛选复用已完成部分。',
       ),
     );
     info.append(this.status, help);
@@ -141,12 +146,14 @@ export class StorySearchView {
       void this.run();
     }
   }
-  stop() {
+  stop(pause = true) {
+    const active = !!this.request || this.moreRequests.size > 0;
     this.request?.abort();
     this.request = undefined;
     for (const request of this.moreRequests) request.abort();
     this.moreRequests.clear();
     this.cancel.hidden = true;
+    if (pause && active) pauseSearchIndex();
   }
   pause() {
     if (this.request) this.cancel.click();
@@ -156,6 +163,10 @@ export class StorySearchView {
     this.stop();
     this.range.invalidate();
     this.key = '';
+    this.cards.clear();
+    this.list.replaceChildren();
+    this.pages.replaceChildren();
+    this.feedback.replaceChildren();
   }
   private highlight(parent: HTMLElement, text: string) {
     const words = this.query
@@ -218,11 +229,17 @@ export class StorySearchView {
     return row;
   }
   private paint(groups: SearchGroup[]) {
-    this.list.replaceChildren();
+    const next = new Map<string, { signature: string; node: HTMLElement }>();
     const stories = new Map(this.stories.map((story) => [story.id, story]));
     for (const group of groups) {
       const story = stories.get(group.id);
       if (!story) continue;
+      const signature = JSON.stringify([this.query, this.scope, story.label, group]);
+      const saved = this.cards.get(group.id);
+      if (saved?.signature === signature) {
+        next.set(group.id, saved);
+        continue;
+      }
       const card = node('article', '', 'search-hit');
       card.dataset.story = group.id;
       const header = node('div', '', 'search-hit-heading');
@@ -241,7 +258,10 @@ export class StorySearchView {
       );
       const actions = node('div', '', 'search-hit-actions');
       actions.append(
-        button('打开章节', () => this.open(group.id)),
+        button('打开章节', () => {
+          this.stop();
+          this.open(group.id);
+        }),
         button('从头播放', () => {
           this.stop();
           this.play(group.id, {});
@@ -275,9 +295,11 @@ export class StorySearchView {
                   ids: [group.id],
                   lineOffset: group.lines.length,
                   lineLimit: 32,
+                  startIndex: false,
                 },
                 request.signal,
                 () => {},
+                false,
               );
               request.signal.throwIfAborted();
               const next = result.groups.find((row) => row.id === group.id);
@@ -307,37 +329,48 @@ export class StorySearchView {
           card.append(footer);
         }
       }
-      this.list.append(card);
+      next.set(group.id, { signature, node: card });
     }
+    const nodes = [...next.values()].map((value) => value.node);
+    for (const child of [...this.list.children])
+      if (!nodes.includes(child as HTMLElement)) child.remove();
+    nodes.forEach((child, at) => {
+      if (this.list.children[at] !== child)
+        this.list.insertBefore(child, this.list.children[at] ?? null);
+    });
+    this.cards = next;
   }
+  private previousPage = button('上一页', () => {
+    this.offset = Math.max(0, this.offset - PAGE_SIZE);
+    this.root.closest('#catalog-content')?.scrollTo(0, 0);
+    void this.run();
+  });
+  private nextPage = button('下一页', () => {
+    this.offset += PAGE_SIZE;
+    this.root.closest('#catalog-content')?.scrollTo(0, 0);
+    void this.run();
+  });
+  private pageNumber = node('span');
   private pagination(total: number) {
-    this.pages.replaceChildren();
-    if (total <= PAGE_SIZE) return;
-    const previous = button('上一页', () => {
-      this.offset = Math.max(0, this.offset - PAGE_SIZE);
-      this.root.closest('#catalog-content')?.scrollTo(0, 0);
-      void this.run();
-    });
-    const next = button('下一页', () => {
-      this.offset += PAGE_SIZE;
-      this.root.closest('#catalog-content')?.scrollTo(0, 0);
-      void this.run();
-    });
-    previous.disabled = this.offset === 0;
-    next.disabled = this.offset + PAGE_SIZE >= total;
-    this.pages.append(
-      previous,
-      node('span', `${Math.floor(this.offset / PAGE_SIZE) + 1} / ${Math.ceil(total / PAGE_SIZE)}`),
-      next,
-    );
+    if (total <= PAGE_SIZE) {
+      this.pages.replaceChildren();
+      return;
+    }
+    if (this.pages.firstChild !== this.previousPage)
+      this.pages.replaceChildren(this.previousPage, this.pageNumber, this.nextPage);
+    this.previousPage.disabled = this.offset === 0;
+    this.nextPage.disabled = this.offset + PAGE_SIZE >= total;
+    const label = Math.floor(this.offset / PAGE_SIZE) + 1 + ' / ' + Math.ceil(total / PAGE_SIZE);
+    if (this.pageNumber.textContent !== label) this.pageNumber.textContent = label;
   }
   private async run(retry = false) {
-    this.stop();
+    this.stop(false);
     const request = new AbortController();
     this.request = request;
     this.feedback.replaceChildren();
     this.pages.replaceChildren();
     if (this.scope === 'title') {
+      pauseSearchIndex();
       this.range.setMatches(
         Object.fromEntries(
           this.stories
@@ -363,8 +396,22 @@ export class StorySearchView {
     this.cancel.hidden = false;
     this.paint(this.scope === 'all' && this.offset === 0 ? titles.slice(0, PAGE_SIZE) : []);
     this.status.textContent = '正在搜索正文与发言人…';
-    const hint = node('p', '首次搜索会准备剧情文本索引，后续搜索复用。', 'search-note');
+    const hint = node('p', '正在建立文本索引，已完成部分会立即显示。', 'search-note');
     this.feedback.append(hint);
+    const show = (result: Results) => {
+      if (this.range.setMatches(result.matches, result.complete)) {
+        this.categoryChanged(this.selectedCategory);
+        this.offset = 0;
+        void this.run();
+        return false;
+      }
+      this.paint(result.groups);
+      this.pagination(result.storyTotal);
+      this.status.textContent = result.complete
+        ? `找到 ${result.storyTotal} 段剧情 · ${result.total} 处命中 · ${range}`
+        : `已找到 ${result.storyTotal} 段剧情 · ${result.total} 处命中 · 已索引 ${result.indexedTotal} / ${result.catalogTotal} 段`;
+      return true;
+    };
     try {
       const result = await searchStories<Results>(
         {
@@ -377,28 +424,30 @@ export class StorySearchView {
         request.signal,
         (state) => {
           if (request !== this.request) return;
-          this.status.textContent = `${state.message}${state.total ? ` ${state.done} / ${state.total}` : ''}`;
+          if (state.result && !show(state.result)) return;
           const speed = state.transfers?.bytesPerSecond;
           hint.textContent = [
             state.resource,
             speed ? `${(speed / 1024 / 1024).toFixed(1)} MB/s` : '',
-            '首次搜索准备文本索引，后续复用。',
+            '索引中，结果还在补齐；现在即可查看或播放已找到的剧情。',
           ]
             .filter(Boolean)
             .join(' · ');
         },
       );
       if (request !== this.request || request.signal.aborted) return;
-      if (this.range.setMatches(result.matches)) {
-        this.categoryChanged(this.selectedCategory);
-        this.offset = 0;
-        void this.run();
-        return;
-      }
-      this.paint(result.groups);
-      this.status.textContent = `找到 ${result.storyTotal} 段剧情 · ${result.total} 处命中 · ${range}`;
-      this.pagination(result.storyTotal);
+      if (!show(result)) return;
       this.feedback.replaceChildren();
+      if (!result.complete) {
+        this.feedback.append(
+          node(
+            'p',
+            result.indexing?.error ?? '索引已暂停，当前显示已完成部分的结果。',
+            'search-note',
+          ),
+          button('继续建立索引', () => void this.run(true)),
+        );
+      }
       if (result.failures.length) {
         const details = node('details');
         details.append(
@@ -411,9 +460,17 @@ export class StorySearchView {
         );
       }
       if (!result.total)
-        this.list.append(node('p', '没有找到匹配内容，可缩短关键词或切换搜索范围。'));
+        this.list.append(
+          node(
+            'p',
+            result.complete
+              ? '没有找到匹配内容，可缩短关键词或切换搜索范围。'
+              : '已完成部分暂未找到匹配内容，继续索引后结果可能增加。',
+          ),
+        );
     } catch (error) {
       if (request !== this.request || request.signal.aborted) return;
+      pauseSearchIndex();
       this.status.textContent = `正文搜索未完成：${String(error).replace(/^Error: /, '')}`;
       this.feedback.replaceChildren(button('重试搜索', () => void this.run(true)));
     } finally {

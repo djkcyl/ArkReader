@@ -52,6 +52,22 @@ fn inverted_search_matches_substrings_fields_and_line_positions() -> Result<()> 
             titles[i].into(),
             &index::pack(document)?,
         )?;
+        // A query between batches must see the completed prefix, including
+        // speaker/title postings, and must be invalidated by the next append.
+        let live =
+            builder
+                .index()
+                .lookup(vec!["博士".into()], Scope::All, &CancellationToken::new())?;
+        assert_eq!(live.len(), i + 1);
+        assert_eq!(live[0].lines, vec![0, 1]);
+        if i > 0 {
+            assert!(live[1].title);
+            assert_eq!(live[1].lines, vec![2]);
+        } else {
+            let checkpoint = builder.finish(&path)?;
+            assert_eq!(checkpoint.entries().len(), 1);
+            assert_eq!(checkpoint.document(0)?.lines.len(), document.lines.len());
+        }
     }
     drop(builder.finish(&path)?);
     let index = index::Index::open(&path)?;
@@ -77,6 +93,9 @@ fn inverted_search_matches_substrings_fields_and_line_positions() -> Result<()> 
         let words: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
         for scope in [Scope::All, Scope::Text, Scope::Speaker] {
             let hits = index.lookup(words.clone(), scope, &CancellationToken::new())?;
+            let live = builder
+                .index()
+                .lookup(words.clone(), scope, &CancellationToken::new())?;
             for (i, document) in documents.iter().enumerate() {
                 let includes =
                     |text: &str| words.iter().all(|word| text.to_lowercase().contains(word));
@@ -95,6 +114,8 @@ fn inverted_search_matches_substrings_fields_and_line_positions() -> Result<()> 
                     .collect();
                 assert_eq!(hits[i].lines, expected, "{query}, story {i}");
                 assert_eq!(hits[i].title, scope == Scope::All && includes(titles[i]));
+                assert_eq!(live[i].lines, hits[i].lines);
+                assert_eq!(live[i].title, hits[i].title);
             }
         }
     }

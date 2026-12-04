@@ -10,6 +10,7 @@ interface Chapter {
   name: string;
   category: string;
   count: number;
+  pending?: boolean;
 }
 const empty = (): Selection => ({ categories: [], chapters: [] });
 const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') => {
@@ -38,7 +39,9 @@ export class SearchRangeFilter {
   private chapters: Chapter[] = [];
   private current = empty();
   private ready = false;
+  private complete = false;
   private fingerprint = '';
+  private choices = new Map<string, HTMLLabelElement>();
   private note = node('p', '正在统计可选范围…', 'search-range-note');
   private categories = node('div', '', 'filter-choices');
   private chapterList = node('div', '', 'search-range-chapters filter-choices');
@@ -81,6 +84,7 @@ export class SearchRangeFilter {
   }
   invalidate() {
     this.ready = false;
+    this.complete = false;
     this.fingerprint = '';
     this.root.hidden = false;
     this.root.setAttribute('aria-busy', 'true');
@@ -108,11 +112,12 @@ export class SearchRangeFilter {
   get label() {
     return this.summary.textContent!;
   }
-  setMatches(counts: Record<string, number>): boolean {
-    const fingerprint = JSON.stringify(counts);
+  setMatches(counts: Record<string, number>, complete = true): boolean {
+    const fingerprint = JSON.stringify([counts, complete]);
     if (this.ready && fingerprint === this.fingerprint) return false;
     this.fingerprint = fingerprint;
     this.ready = true;
+    this.complete = complete;
     const grouped = new Map<string, Chapter>();
     for (const story of this.data.stories) {
       const count = counts[story.id];
@@ -128,6 +133,20 @@ export class SearchRangeFilter {
       grouped.set(id, group);
     }
     this.chapters = [...grouped.values()];
+    if (!complete) {
+      for (const id of this.current.chapters) {
+        if (grouped.has(id)) continue;
+        const story = this.data.stories.find((s) => (s.groupId ?? s.id) === id);
+        if (story)
+          this.chapters.push({
+            id,
+            name: story.groupName ?? story.label,
+            category: story.category ?? '',
+            count: 0,
+            pending: true,
+          });
+      }
+    }
     const before = JSON.stringify(this.current);
     this.current = this.normalize(this.current);
     this.updateSummary();
@@ -135,13 +154,18 @@ export class SearchRangeFilter {
     return before !== JSON.stringify(this.current);
   }
   private normalize(value: Selection): Selection {
+    const available = this.complete
+      ? this.chapters
+      : this.data.stories
+          .filter((story) => this.eligible(story))
+          .map((story) => ({ id: story.groupId ?? story.id, category: story.category ?? '' }));
     const categories = value.categories.filter((id) =>
-      this.chapters.some((row) => row.category === id),
+      available.some((row) => row.category === id),
     );
     return {
       categories,
       chapters: value.chapters.filter((id) =>
-        this.chapters.some(
+        available.some(
           (row) => row.id === id && (!categories.length || categories.includes(row.category)),
         ),
       ),
@@ -166,7 +190,20 @@ export class SearchRangeFilter {
     if (this.ready) this.render();
     this.changed();
   }
-  private choice(field: keyof Selection, id: string, name: string, count: number) {
+  private choice(field: keyof Selection, id: string, name: string, count: number, pending = false) {
+    const key = field + ':' + id;
+    const saved = this.choices.get(key);
+    if (saved) {
+      saved.querySelector('input')!.checked = this.current[field].includes(id);
+      if (saved.querySelector('input')!.getAttribute('aria-label') !== name)
+        saved.querySelector('input')!.setAttribute('aria-label', name);
+      const countText = pending ? '…' : String(count);
+      if (saved.querySelector('small')!.textContent !== countText)
+        saved.querySelector('small')!.textContent = countText;
+      if (saved.querySelector('span')!.textContent !== name)
+        saved.querySelector('span')!.textContent = name;
+      return saved;
+    }
     const label = node('label', '', 'filter-chip');
     label.dataset.rangeField = field;
     label.dataset.rangeId = id;
@@ -185,38 +222,63 @@ export class SearchRangeFilter {
         )
         ?.focus({ preventScroll: true });
     };
-    label.append(input, node('span', name), node('small', String(count), 'filter-count'));
+    label.append(
+      input,
+      node('span', name),
+      node('small', pending ? '…' : String(count), 'filter-count'),
+    );
+    this.choices.set(key, label);
     return label;
   }
   private render() {
     this.root.setAttribute('aria-busy', 'false');
     this.note.hidden = true;
-    this.root.hidden = !this.chapters.length;
+    this.root.hidden = !this.chapters.length && !this.current.categories.length;
     this.categoryRow.hidden = this.chapterRow.hidden = false;
-    this.categories.replaceChildren(this.categoryAll);
-    this.chapterList.replaceChildren(this.chapterAll);
-    const categoryIds = [...new Set(this.chapters.map((row) => row.category))];
+    const categoryNodes: HTMLElement[] = [this.categoryAll],
+      chapterNodes: HTMLElement[] = [this.chapterAll];
+    const categoryIds = [
+      ...new Set([...this.chapters.map((row) => row.category), ...this.current.categories]),
+    ];
     const categories = (this.data.categories ?? categoryIds.map((id) => ({ id, name: id }))).filter(
       (row) => categoryIds.includes(row.id),
     );
     for (const category of categories) {
       const chapters = this.chapters.filter((row) => row.category === category.id);
-      this.categories.append(
+      categoryNodes.push(
         this.choice(
           'categories',
           category.id,
           category.name,
           chapters.reduce((sum, row) => sum + row.count, 0),
+          !chapters.some((row) => row.count > 0),
         ),
       );
       if (this.current.categories.length && !this.current.categories.includes(category.id))
         continue;
       for (const chapter of chapters) {
-        const choice = this.choice('chapters', chapter.id, chapter.name, chapter.count);
+        const choice = this.choice(
+          'chapters',
+          chapter.id,
+          chapter.name,
+          chapter.count,
+          chapter.pending,
+        );
         choice.title = `${category.name} · ${chapter.name}`;
-        this.chapterList.append(choice);
+        chapterNodes.push(choice);
       }
     }
+    for (const [parent, nodes] of [
+      [this.categories, categoryNodes],
+      [this.chapterList, chapterNodes],
+    ] as const) {
+      for (const child of [...parent.children])
+        if (!nodes.includes(child as HTMLElement)) child.remove();
+      nodes.forEach((child, at) => {
+        if (parent.children[at] !== child) parent.insertBefore(child, parent.children[at] ?? null);
+      });
+    }
+    for (const [key, choice] of this.choices) if (!choice.parentElement) this.choices.delete(key);
     this.categoryAll.setAttribute('aria-pressed', String(!this.current.categories.length));
     this.chapterAll.setAttribute('aria-pressed', String(!this.current.chapters.length));
   }
