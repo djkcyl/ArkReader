@@ -1,0 +1,8 @@
+198b0c89606997cb1291a9c015742dc04a6e884298e80652a9a51b0da7cead3e  ArkReader-1.5.1-android-universal.apk
+1d02512f18ce9545b364d317096b6968c57e741df3cb93fadeb4f5c40c758d39  ArkReader-1.5.1-android-arm64.apk
+2a308ac27cc70770d833e68b14329b8794c7af41304ea876903a72e2296586e5  ArkReader-1.5.1-windows-x64-portable.zip
+475296aab9fe4956711ad12257f0012c86a3ac5937d60f31c6f2761fcd43b87d  ArkReader-1.5.1-linux-x64.AppImage
+59650271317376a963536b2a6b2eb8aec2c9cdc2f35d7803a68f688078aa5cd3  ArkReader-1.5.1-macos-arm64.dmg
+a1d9db1db040ff6b5f35a6bae7ec8c3a528f6bd1cc3c5023b2c6ccb9473e78ef  ArkReader-1.5.1-macos-arm64-app.zip
+b8a85d2cd57b342acfe7e64f133d28a0a0fabc160933a67b30ff520db7540e68  ArkReader-1.5.1-windows-x64-setup.exe
+b8e0efa050c370257b420a1c52db25a5f32671244e1a07cf8edc372b4ac32178  ArkReader-1.5.1-linux-x64.deb
