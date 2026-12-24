@@ -268,8 +268,8 @@ $('cancel').onclick = async () => {
 };
 $('quit').onclick = () => void invoke('app_quit').catch(window.startupError);
 document.addEventListener('arkreader-before-close', () => uiAbort?.abort());
-window.addEventListener('pagehide', () => {
-  uiAbort?.abort();
+window.addEventListener('pagehide', (event) => {
+  if (!event.persisted) uiAbort?.abort();
 });
 document.addEventListener('arkreader-startup-finished', () => {
   document.removeEventListener('arkreader-resource-source-changed', sourceChanged);

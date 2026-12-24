@@ -1,5 +1,5 @@
 import type { RasterImage } from './asset-load';
-import { loadFont, loadImage, releaseFont } from './asset-load';
+import { loadFont, loadImage, releaseFont, releaseRasterImage } from './asset-load';
 import { CharacterGlitchRenderer, type GlitchTextures } from './character-glitch-renderer';
 import { bindImageEffect } from './image-effects';
 import { resourceKey } from '../core/resource-key';
@@ -66,6 +66,8 @@ export class StageRenderer {
   interludeWaveFrames = 0;
   private photoRenderer: PhotoSlotRenderer | null = null;
   private images = new Map<string, RasterImage>();
+  private imageLoads = new Map<string, Promise<RasterImage>>();
+  private ownedImages = new Set<RasterImage>();
   private stickerLayouts = new Map<string, DialogLines>();
   private shades = new Map<string, HTMLCanvasElement>();
   private glitchRenderer: CharacterGlitchRenderer | null = null;
@@ -99,6 +101,43 @@ export class StageRenderer {
     canvas.height = NATIVE.height;
     this.context = this.output = canvas.getContext('2d', { alpha: false })!;
   }
+  private readImage(url: string, signal: AbortSignal): Promise<RasterImage> {
+    let task = this.imageLoads.get(url);
+    if (!task) {
+      task = loadImage(url, signal, this.desktopGraphics ? 'canvas' : 'image').then((image) => {
+        if (signal.aborted || this.disposed) {
+          releaseRasterImage(image);
+          throw signal.reason ?? new DOMException('画面已释放', 'AbortError');
+        }
+        this.ownedImages.add(image);
+        return image;
+      });
+      this.imageLoads.set(url, task);
+    }
+    return task;
+  }
+  private clearRasters(cache: Map<string, HTMLCanvasElement>): void {
+    for (const image of cache.values()) releaseRasterImage(image);
+    cache.clear();
+  }
+  private cacheRaster(
+    cache: Map<string, HTMLCanvasElement>,
+    key: string,
+    image: HTMLCanvasElement,
+  ) {
+    const bytes = (c: HTMLCanvasElement) => c.width * c.height * 4;
+    let used = bytes(image);
+    for (const c of cache.values()) used += bytes(c);
+    // Count pixels, not expressions: a few full-size character variants can
+    // already exhaust a mobile page's canvas budget.
+    for (const [old, c] of cache) {
+      if (used <= 32 * 1024 * 1024) break;
+      used -= bytes(c);
+      cache.delete(old);
+      releaseRasterImage(c);
+    }
+    cache.set(key, image);
+  }
   attach(canvas: HTMLCanvasElement): void {
     if (this.canvas === canvas) return;
     this.canvas.width = this.canvas.height = 1;
@@ -111,6 +150,7 @@ export class StageRenderer {
    * but must not inherit the Reader's previous transitions or movie surface. */
   resetPlayback(): void {
     this.readerScene = null;
+    releaseRasterImage(this.readerMovieCanvas);
     this.readerMovieCanvas?.remove();
     this.readerMovieCanvas = null;
     this.context = this.output;
@@ -229,7 +269,7 @@ export class StageRenderer {
         const profile: BlockerProfile = await response.json();
         if (pack.version && profile.version !== pack.version)
           throw new Error('转场材质资源版本不一致');
-        const mask = await loadImage(profile.mask.url, signal);
+        const mask = await this.readImage(profile.mask.url, signal);
         signal.throwIfAborted();
         if (mask.width !== profile.mask.width || mask.height !== profile.mask.height)
           throw new Error('转场遮罩尺寸不匹配');
@@ -279,7 +319,7 @@ export class StageRenderer {
       await Promise.all(
         images.map(async ([key, a]) => {
           report('读取画面 · ' + key);
-          const img = await loadImage(a.url, signal);
+          const img = await this.readImage(a.url, signal);
           signal?.throwIfAborted();
           this.images.set(key, img);
           report('已解码画面 · ' + key, true);
@@ -291,7 +331,7 @@ export class StageRenderer {
           let task = cache.get(ref.url);
           if (!task) {
             task = (async () => {
-              const img = await loadImage(ref.url, signal);
+              const img = await this.readImage(ref.url, signal);
               if (img.width !== ref.width || img.height !== ref.height)
                 throw new Error('原始透明纹理尺寸不匹配');
               return img;
@@ -340,7 +380,7 @@ export class StageRenderer {
       this.dialogFont = font;
       report('对话字体', true);
       report('对话边框');
-      const frame = await loadImage(playerMediaUrl('native-dialog-frame.png'), signal);
+      const frame = await this.readImage(playerMediaUrl('native-dialog-frame.png'), signal);
       signal.throwIfAborted();
       const mask = document.createElement('canvas');
       mask.width = frame.width;
@@ -560,8 +600,7 @@ export class StageRenderer {
           }
         }
         ctx.putImageData(pixels, 0, 0);
-        if (this.materials.size >= 32) this.materials.clear();
-        this.materials.set(materialKey, material);
+        this.cacheRaster(this.materials, materialKey, material);
       }
       drawable = material;
     }
@@ -581,8 +620,7 @@ export class StageRenderer {
         t.globalAlpha = 1 - focusColor;
         t.fillStyle = '#000';
         t.fillRect(0, 0, tinted.width, tinted.height);
-        if (this.shades.size > 80) this.shades.clear();
-        this.shades.set(key, tinted);
+        this.cacheRaster(this.shades, key, tinted);
       }
       drawable = tinted;
     }
@@ -1009,8 +1047,7 @@ export class StageRenderer {
         t.fillRect(0, 0, image.width, image.height);
         t.globalCompositeOperation = 'destination-in';
         t.drawImage(image, 0, 0);
-        if (this.blockerTints.size >= 32) this.blockerTints.clear();
-        this.blockerTints.set(key, tinted);
+        this.cacheRaster(this.blockerTints, key, tinted);
       }
       c.save();
       c.globalAlpha = Math.max(0, Math.min(1, blocker.a));
@@ -1284,6 +1321,11 @@ export class StageRenderer {
     if (this.dialogFont) releaseFont(this.dialogFont);
     this.dialogFont = undefined;
     this.dialogLayouts = [];
+    for (const image of this.ownedImages) releaseRasterImage(image);
+    this.ownedImages.clear();
+    this.imageLoads.clear();
+    for (const canvas of [this.readerMovieCanvas, this.frame, this.scene, this.effectCopy])
+      releaseRasterImage(canvas);
     this.readerMovieCanvas?.remove();
     this.readerMovieCanvas = null;
     this.readerScene = null;
@@ -1294,6 +1336,7 @@ export class StageRenderer {
     this.frame = null;
     this.scene = null;
     this.effectCopy = null;
+    this.photoRenderer?.dispose();
     this.photoRenderer = null;
     this.stampRenderer.dispose();
     this.kvRenderer?.dispose();
@@ -1309,15 +1352,15 @@ export class StageRenderer {
     this.filters = null;
     this.slider?.dispose();
     this.slider = null;
-    this.blockerTints.clear();
+    this.clearRasters(this.blockerTints);
     this.focusFilter?.dispose();
     this.focusMask?.dispose();
     this.focusFilter = null;
     this.focusMask = null;
     this.alphaLayers.clear();
     this.images.clear();
-    this.shades.clear();
-    this.materials.clear();
+    this.clearRasters(this.shades);
+    this.clearRasters(this.materials);
     this.canvas.width = this.canvas.height = 1;
   }
 }

@@ -145,6 +145,21 @@ async function openStory(id) {
 async function verifyStory(id, movie = false) {
   console.log('Prepare', id);
   await openStory(id);
+  if (!movie) {
+    // A history-cache round trip must retain the worker, media leases and UI.
+    await page.evaluate(() => {
+      window.webResumePlayer = window.arkreader.player;
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await page.waitForTimeout(250);
+    assert(
+      await page.evaluate(() => window.webResumePlayer === window.arkreader?.player),
+      'Restoring a cached page reloaded or replaced playback',
+    );
+    assert((await api('/api/status')).baseResources.ready, 'Resource worker lost on page restore');
+    await page.evaluate(() => delete window.webResumePlayer);
+  }
   let state;
   for (let turn = 0; turn < 3000; turn++) {
     state = await page.evaluate((movie) => {
@@ -271,7 +286,20 @@ async function verifyStory(id, movie = false) {
   assert.deepEqual(state.unknown, []);
   report.stories.push(id);
   console.log('Verified', id);
+  await page.evaluate(() => {
+    window.webReleasedImages = [...window.arkreader.renderer.ownedImages];
+  });
   await page.locator('#leave-story').click();
+  assert(
+    await page.evaluate(() => {
+      const released = window.webReleasedImages.every((image) =>
+        image instanceof HTMLCanvasElement ? image.width === 0 : !image.getAttribute('src'),
+      );
+      delete window.webReleasedImages;
+      return released;
+    }),
+    'Leaving a story retained decoded source images',
+  );
   const saved = await page.evaluate(
     (id) => JSON.parse(localStorage.getItem('arkreader.shelf')).progress[id],
     id,

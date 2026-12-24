@@ -210,7 +210,9 @@ export function observeCatalogImages(root: Element) {
         if (node instanceof Element && !node.isConnected) releaseCatalogImages(node);
   });
   observer.observe(root, { childList: true, subtree: true });
-  window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted) observer.disconnect();
+  });
 }
 export function clearCatalogImages() {
   for (const entry of [...entries.values()]) {
@@ -230,4 +232,6 @@ export function catalogImageMemory() {
     budget,
   };
 }
-window.addEventListener('pagehide', clearCatalogImages);
+window.addEventListener('pagehide', (event) => {
+  if (!event.persisted) clearCatalogImages();
+});

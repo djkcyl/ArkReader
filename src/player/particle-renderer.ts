@@ -1,4 +1,4 @@
-import { loadImage } from './asset-load';
+import { loadImage, releaseRasterImage } from './asset-load';
 import { NativeParticles, type NativeParticleProfile, type ParticleDraw } from './native-particles';
 import type { ParticleProfile, ParticleMaterial, SignalParticles } from './particles';
 import { grabObjectDirection } from './directional-grab';
@@ -214,17 +214,22 @@ export class ParticleRenderer {
     for (const [key, t] of Object.entries(profile.textures))
       if (!this.textures.has(key)) {
         const img = await loadImage(t.url, signal);
-        signal?.throwIfAborted();
-        if (img.width !== t.width || img.height !== t.height) throw new Error('粒子纹理尺寸不匹配');
-        const g = this.gl,
-          texture = this.newTexture();
-        g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 1);
-        g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, img);
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, t.filter ? g.LINEAR : g.NEAREST);
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, t.filter ? g.LINEAR : g.NEAREST);
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, t.wrapU ? g.CLAMP_TO_EDGE : g.REPEAT);
-        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, t.wrapV ? g.CLAMP_TO_EDGE : g.REPEAT);
-        this.textures.set(key, texture);
+        try {
+          signal?.throwIfAborted();
+          if (img.width !== t.width || img.height !== t.height)
+            throw new Error('粒子纹理尺寸不匹配');
+          const g = this.gl,
+            texture = this.newTexture();
+          g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 1);
+          g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, img);
+          g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, t.filter ? g.LINEAR : g.NEAREST);
+          g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, t.filter ? g.LINEAR : g.NEAREST);
+          g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, t.wrapU ? g.CLAMP_TO_EDGE : g.REPEAT);
+          g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, t.wrapV ? g.CLAMP_TO_EDGE : g.REPEAT);
+          this.textures.set(key, texture);
+        } finally {
+          releaseRasterImage(img);
+        }
       }
   }
   private quad(

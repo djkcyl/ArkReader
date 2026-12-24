@@ -247,4 +247,7 @@ export async function preloadCommonUi(
   );
   await sharedUiFont('ArkNative', 'native-dialog.ttf', signal);
 }
-if (typeof window !== 'undefined') window.addEventListener('pagehide', clearCommonUi);
+if (typeof window !== 'undefined')
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted) clearCommonUi();
+  });

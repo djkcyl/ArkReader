@@ -1,6 +1,6 @@
 import type { RasterImage } from './asset-load';
 import { playerMediaUrl } from './resource-urls';
-import { loadImage } from './asset-load';
+import { loadImage, releaseRasterImage } from './asset-load';
 /** The photo prefab anchors a 9-sliced frame 32 reference units beyond each
  * side of the sprite's native rect. Each Image inherits CanvasGroup.alpha. */
 export class PhotoSlotRenderer {
@@ -10,6 +10,12 @@ export class PhotoSlotRenderer {
     private frame: RasterImage,
     private dim: RasterImage,
   ) {}
+  dispose(): void {
+    releaseRasterImage(this.frame);
+    releaseRasterImage(this.dim);
+    releaseRasterImage(this.sizedFrame);
+    this.sizedFrame = null;
+  }
 
   static async load(signal?: AbortSignal): Promise<PhotoSlotRenderer> {
     const [frame, dim] = await Promise.all([
@@ -46,6 +52,7 @@ export class PhotoSlotRenderer {
           dy[y + 1] - dy[y],
         );
       }
+    releaseRasterImage(this.sizedFrame);
     this.sizedFrame = result;
     return result;
   }

@@ -32,7 +32,9 @@ export function retainWarmView(owner: object, release: () => void) {
   };
   retained.set(owner, value);
 }
-window.addEventListener('pagehide', releaseWarmViews);
+window.addEventListener('pagehide', (event) => {
+  if (!event.persisted) releaseWarmViews();
+});
 document.addEventListener('arkreader-before-close', releaseWarmViews);
 document.addEventListener('arkreader-resource-source-changed', releaseWarmViews);
 document.addEventListener('arkreader-release-idle-ui', releaseWarmViews);

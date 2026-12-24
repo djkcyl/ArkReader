@@ -224,12 +224,10 @@ export async function installWebBridge(): Promise<void> {
     },
   };
   worker.postMessage({ type: 'start', base: new URL(import.meta.env.VITE_ENGINE_PATH, base).href });
-  window.addEventListener('pagehide', () => {
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted) return;
     document.dispatchEvent(new Event('arkreader-before-close'));
     worker.terminate();
-  });
-  window.addEventListener('pageshow', (event) => {
-    if (event.persisted) location.reload();
   });
   await ready;
 }

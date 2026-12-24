@@ -173,7 +173,8 @@ export function releasePreparedResources(value: unknown): void {
   const lease = (value as { _resourceLease?: string } | undefined)?._resourceLease;
   if (lease) liveLeases.get(lease)?.();
 }
-window.addEventListener('pagehide', () => {
+window.addEventListener('pagehide', (event) => {
+  if (event.persisted) return;
   for (const cancel of liveOperations.values()) cancel();
   for (const release of [...liveLeases.values()]) release();
   void resourceRequest('/api/search/pause', {}).catch(() => {});

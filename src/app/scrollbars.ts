@@ -408,19 +408,16 @@ export function mountScrollbars(): void {
   window.addEventListener('playback-screen-mode', cancel);
   window.addEventListener('blur', cancel);
   window.visualViewport?.addEventListener('resize', cancel);
-  window.addEventListener(
-    'pagehide',
-    () => {
-      observer.disconnect();
-      size.disconnect();
-      cancelAnimationFrame(frame);
-      known.forEach((r) => {
-        r.x.cancel();
-        r.y.cancel();
-      });
-    },
-    { once: true },
-  );
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted) return;
+    observer.disconnect();
+    size.disconnect();
+    cancelAnimationFrame(frame);
+    known.forEach((r) => {
+      r.x.cancel();
+      r.y.cancel();
+    });
+  });
   scan();
   request();
 }

@@ -1,7 +1,7 @@
 import type { RasterImage } from './asset-load';
 import { interludeNodeScale, interludeNodeValue } from './interludes';
 import { InterludeWave } from './interlude-wave';
-import { loadFont, loadImage, releaseFont } from './asset-load';
+import { loadFont, loadImage, releaseFont, releaseRasterImage } from './asset-load';
 import { nativeColorUnit } from '../core/color32';
 import type { InterludeNode, InterludeChannel, InterludeProfile } from './interludes';
 import type { Visual } from './runtime';
@@ -322,6 +322,8 @@ export class InterludeRenderer {
     if (this.labelFont) releaseFont(this.labelFont);
     this.labelFont = undefined;
     this.wave.dispose();
+    for (const image of [...this.images.values(), ...this.tinted.values()])
+      releaseRasterImage(image);
     this.images.clear();
     this.tinted.clear();
   }

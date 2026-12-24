@@ -271,11 +271,12 @@ function discardNext(): void {
 }
 function preloadNext(story: string): void {
   discardNext();
+  if (document.hidden) return;
   const next = catalogView.nextStory(story);
   if (!next) return;
   let resources: PlaybackResources;
   try {
-    resources = new PlaybackResources(next.id);
+    resources = new PlaybackResources(next.id, isMobile);
   } catch (error) {
     console.warn('下一段暂未预载', error);
     return;
@@ -589,7 +590,7 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
   const prepared = !retained && nextResources?.story === story ? nextResources : undefined;
   if (prepared) nextResources = undefined;
   else if (!retained) discardNext();
-  const resources = retained ?? prepared ?? new PlaybackResources(story);
+  const resources = retained ?? prepared ?? new PlaybackResources(story, true);
   stageFullscreen.prepareMobile();
   const keepFullscreen =
     !!player && stageFullscreen.active && typeof loadingView.root.showPopover === 'function';
@@ -621,6 +622,7 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
   const cancelResources = () => {
     void resources.dispose();
   };
+  signal.addEventListener('abort', cancelResources, { once: true });
   try {
     // The loading surface belongs to the application frame. Leave either
     // fullscreen mode before replaying so it cannot sit behind the stage.
@@ -634,13 +636,13 @@ async function start(target?: PlaybackTarget, automatic = false): Promise<void> 
       newAudio.context.state !== 'running' &&
       !navigator.userActivation?.hasBeenActive;
     newAudio.setVolume(audioLevels.get('player') / 100);
-    signal.addEventListener('abort', cancelResources, { once: true });
     await Promise.all([
       catalogIdle,
       releasing,
       waitForGesture ? Promise.resolve() : newAudio.unlock(),
     ]);
     signal.throwIfAborted();
+    resources.activate();
     const pack = await resources.task;
     signal.throwIfAborted();
     if (target?.searchScript && target.searchScript !== searchScriptIdentity(pack.script))
@@ -946,9 +948,11 @@ function sync(): void {
     const state = nextResources?.state;
     const text = nextResources?.ready
       ? '下一段已预载，可直接续播'
-      : state
-        ? `正在预载下一段 · ${Math.floor(loadingProgress(0, state) * 100)}%`
-        : '';
+      : nextResources?.prepared
+        ? '下一段资源已准备，点击续播'
+        : state
+          ? `正在预载下一段 · ${Math.floor(loadingProgress(0, state) * 100)}%`
+          : '';
     if ($('ended-preload').textContent !== text) $('ended-preload').textContent = text;
   }
   // Native AVGAutoButton only animates in BUTTON mode; QUICK displays OFF.
@@ -1420,6 +1424,11 @@ document.addEventListener('visibilitychange', () => {
     cancelGesture();
     keyboardQuick.cancel();
     player?.setPaused(true);
+    saveReadingProgress();
+    readingShelf.flush();
+    if (isMobile) discardNext();
+  } else if (player && !nextResources && !loading) {
+    preloadNext(player.pack.id);
   }
   lastFrame = performance.now();
 });

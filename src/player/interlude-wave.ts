@@ -1,4 +1,4 @@
-import { loadImage } from './asset-load';
+import { loadImage, releaseRasterImage } from './asset-load';
 /** The shipped Torappu/UI/DoubleDissolve VS/PS, without scene transforms.
  * Source pixel math is checked against the original DXBC in batch 18. */
 export interface InterludeTexture {
@@ -72,19 +72,23 @@ export class InterludeWave {
     for (const [id, t] of Object.entries(textures)) {
       if (this.textures.has(id)) continue;
       const img = await loadImage(t.url, signal);
-      signal?.throwIfAborted();
-      if (img.width !== t.width || img.height !== t.height)
-        throw new Error('Interlude 纹理尺寸不一致');
-      const g = this.gl,
-        texture = g.createTexture()!;
-      g.bindTexture(g.TEXTURE_2D, texture);
-      g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 1);
-      g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, img);
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, t.filter ? g.LINEAR : g.NEAREST);
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, t.filter ? g.LINEAR : g.NEAREST);
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, t.wrapU ? g.CLAMP_TO_EDGE : g.REPEAT);
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, t.wrapV ? g.CLAMP_TO_EDGE : g.REPEAT);
-      this.textures.set(id, texture);
+      try {
+        signal?.throwIfAborted();
+        if (img.width !== t.width || img.height !== t.height)
+          throw new Error('Interlude 纹理尺寸不一致');
+        const g = this.gl,
+          texture = g.createTexture()!;
+        g.bindTexture(g.TEXTURE_2D, texture);
+        g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 1);
+        g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, img);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, t.filter ? g.LINEAR : g.NEAREST);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, t.filter ? g.LINEAR : g.NEAREST);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, t.wrapU ? g.CLAMP_TO_EDGE : g.REPEAT);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, t.wrapV ? g.CLAMP_TO_EDGE : g.REPEAT);
+        this.textures.set(id, texture);
+      } finally {
+        releaseRasterImage(img);
+      }
     }
   }
   render(

@@ -265,7 +265,9 @@ export class HomeMusic {
       this.reconcile();
     });
     document.addEventListener('arkreader-before-close', () => this.dispose());
-    window.addEventListener('pagehide', () => this.dispose());
+    window.addEventListener('pagehide', (event) => {
+      if (!event.persisted) this.dispose();
+    });
     document.addEventListener('arkreader-resource-idle', () => {
       if (this.enabled && !this.catalog?.tracks.length && !this.disposed) void this.loadCatalog();
     });

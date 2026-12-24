@@ -1,4 +1,4 @@
-import { loadFont, loadImage, releaseFont } from './asset-load';
+import { loadFont, loadImage, releaseFont, releaseRasterImage } from './asset-load';
 import { slicedQuads, type UISlice } from './ui-sliced';
 import {
   customDisturbVertex,
@@ -682,18 +682,22 @@ export class AnimatedKVRenderer {
     for (const [key, t] of Object.entries(p.textures)) {
       if (this.textures.has(key)) continue;
       const image = await loadImage(t.url, signal);
-      signal?.throwIfAborted();
-      if (image.width !== t.width || image.height !== t.height)
-        throw new Error('动画 CG 纹理尺寸不符');
-      const texture = g.createTexture()!;
-      g.bindTexture(g.TEXTURE_2D, texture);
-      g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 1);
-      g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, image);
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, t.filter ? g.LINEAR : g.NEAREST);
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, t.filter ? g.LINEAR : g.NEAREST);
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, t.wrapU ? g.CLAMP_TO_EDGE : g.REPEAT);
-      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, t.wrapV ? g.CLAMP_TO_EDGE : g.REPEAT);
-      this.textures.set(key, texture);
+      try {
+        signal?.throwIfAborted();
+        if (image.width !== t.width || image.height !== t.height)
+          throw new Error('动画 CG 纹理尺寸不符');
+        const texture = g.createTexture()!;
+        g.bindTexture(g.TEXTURE_2D, texture);
+        g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 1);
+        g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, image);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, t.filter ? g.LINEAR : g.NEAREST);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, t.filter ? g.LINEAR : g.NEAREST);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, t.wrapU ? g.CLAMP_TO_EDGE : g.REPEAT);
+        g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, t.wrapV ? g.CLAMP_TO_EDGE : g.REPEAT);
+        this.textures.set(key, texture);
+      } finally {
+        releaseRasterImage(image);
+      }
     }
   }
   private submit(

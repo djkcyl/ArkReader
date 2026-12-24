@@ -16,9 +16,19 @@ export class PlaybackResources {
   readonly renderer = new StageRenderer(document.createElement('canvas'));
   readonly task: Promise<Pack>;
   ready = false;
+  prepared = false;
+  private beginDecoding!: () => void;
+  private readonly decodeRequested: Promise<void>;
   state?: LoadingState;
   progress?: (state: LoadingState) => void;
-  constructor(readonly story: string) {
+  constructor(
+    readonly story: string,
+    deferDecoding = false,
+  ) {
+    this.decodeRequested = new Promise((resolve) => {
+      this.beginDecoding = resolve;
+    });
+    if (!deferDecoding) this.activate();
     if (this.renderer.desktopGraphics) {
       try {
         this.renderer.highResolutionRT = localStorage.getItem('arkreader.highResRT') !== '0';
@@ -36,6 +46,11 @@ export class PlaybackResources {
   private report(state: LoadingState): void {
     this.state = state;
     this.progress?.(state);
+  }
+  /** Small-memory devices prefetch the same validated pack, but decode it only
+   * after the previous renderer has released its pixels and audio. */
+  activate(): void {
+    this.beginDecoding();
   }
   private async load(): Promise<Pack> {
     const signal = this.controller.signal;
@@ -59,6 +74,9 @@ export class PlaybackResources {
       throw new Error(
         `此剧情需要播放器之外的场景或信号：${external.map((c) => `${c.name}（第 ${c.line} 行）`).join('、')}`,
       );
+    this.prepared = true;
+    await this.decodeRequested;
+    signal.throwIfAborted();
     let audioDone = 0,
       rendererDone = 0,
       rendererTotal = 1,
@@ -102,6 +120,7 @@ export class PlaybackResources {
   dispose(): Promise<void> {
     this.progress = undefined;
     this.controller.abort();
+    this.beginDecoding();
     this.renderer.dispose();
     return this.audio.close();
   }

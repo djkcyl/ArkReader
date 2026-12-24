@@ -1,6 +1,6 @@
 import type { RasterImage } from './asset-load';
 import { sampleKeys, type CurveKey } from './particle-math';
-import { loadFont, loadImage, releaseFont } from './asset-load';
+import { loadFont, loadImage, releaseFont, releaseRasterImage } from './asset-load';
 
 type Vec = { x: number; y: number };
 interface StampNode {
@@ -73,6 +73,7 @@ export class StampRenderer {
   dispose() {
     for (const font of this.fonts.values()) releaseFont(font.face);
     this.fonts.clear();
+    for (const image of this.images.values()) releaseRasterImage(image);
     this.images.clear();
   }
   async load(profile: StampProfile, signal?: AbortSignal) {

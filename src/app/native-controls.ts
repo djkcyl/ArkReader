@@ -675,12 +675,9 @@ export async function mountApplicationControls(): Promise<void> {
     attributes: true,
     attributeFilter: ['disabled'],
   });
-  window.addEventListener(
-    'pagehide',
-    () => {
-      observer.disconnect();
-      known.forEach((c) => c.dispose());
-    },
-    { once: true },
-  );
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted) return;
+    observer.disconnect();
+    known.forEach((c) => c.dispose());
+  });
 }

@@ -70,16 +70,26 @@ export type RasterImage =
     });
 export function releaseRasterImage(image: unknown): void {
   if (image instanceof HTMLCanvasElement) image.width = image.height = 0;
-  else if (image instanceof HTMLImageElement) image.src = '';
+  else if (image instanceof HTMLImageElement) image.removeAttribute('src');
 }
 
-export async function loadImage(url: string, signal?: AbortSignal): Promise<RasterImage> {
+export async function loadImage(
+  url: string,
+  signal?: AbortSignal,
+  storage: 'canvas' | 'image' = 'canvas',
+): Promise<RasterImage> {
   signal?.throwIfAborted();
   const release = await acquireImageSlot(signal);
   try {
     signal?.throwIfAborted();
     if (new URL(url, location.href).pathname.includes('/media/')) {
-      const response = await fetch(url.replace('/media/', '/media/pixels/'), { signal });
+      // A canvas pins every decoded pixel until explicitly resized. Long mobile
+      // stories use encoded image sources so the browser can discard and decode
+      // off-screen pixels again under memory pressure, without another download.
+      const response = await fetch(
+        storage === 'canvas' ? url.replace('/media/', '/media/pixels/') : url,
+        { signal },
+      );
       if (!response.ok) throw Error(await response.text());
       if (response.headers.get('content-type')?.startsWith('application/x-ark-rgba')) {
         const bytes = await response.arrayBuffer();
@@ -115,11 +125,24 @@ export async function loadImage(url: string, signal?: AbortSignal): Promise<Rast
       const objectUrl = URL.createObjectURL(await response.blob());
       const image = new Image();
       try {
-        image.src = objectUrl;
-        await abortable(image.decode(), signal, () => image.removeAttribute('src'));
+        if (storage === 'image') {
+          // Wait for the encoded source, not for every off-screen expression to
+          // occupy a decoded image buffer. Canvas drawing decodes loaded images.
+          const loaded = new Promise<void>((resolve, reject) => {
+            image.onload = () => resolve();
+            image.onerror = () => reject(new Error('图像读取失败'));
+          });
+          image.decoding = 'sync';
+          image.src = objectUrl;
+          await abortable(loaded, signal, () => image.removeAttribute('src'));
+        } else {
+          image.src = objectUrl;
+          await abortable(image.decode(), signal, () => image.removeAttribute('src'));
+        }
         signal?.throwIfAborted();
         return image;
       } finally {
+        image.onload = image.onerror = null;
         URL.revokeObjectURL(objectUrl);
       }
     }
