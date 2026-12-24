@@ -52,30 +52,45 @@ impl Request {
                 }),
             )
         }));
-        loop {
-            let size = unsafe { ark_net_meta(ticket.0, std::ptr::null_mut(), 0) };
-            if size == -2 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                continue;
-            }
-            ensure!(size > 0 && size < 1024 * 1024, "浏览器网络请求失败。");
-            let mut bytes = vec![0; size as usize];
-            ensure!(
-                unsafe { ark_net_meta(ticket.0, bytes.as_mut_ptr(), bytes.len()) } == size,
-                "HTTP response metadata changed"
-            );
-            let meta: serde_json::Value = serde_json::from_slice(&bytes)?;
-            if let Some(error) = meta["error"].as_str() {
-                anyhow::bail!("{error}");
-            }
-            return Ok(Response {
-                ticket,
-                status: StatusCode::from_u16(
-                    meta["status"].as_u64().context("Missing HTTP status")? as u16,
-                )?,
-            });
+        let meta = read_meta(&ticket).await?;
+        if let Some(error) = meta["error"].as_str() {
+            anyhow::bail!("{error}");
         }
+        Ok(Response {
+            ticket,
+            status: StatusCode::from_u16(
+                meta["status"].as_u64().context("Missing HTTP status")? as u16
+            )?,
+        })
     }
+}
+async fn read_meta(ticket: &Ticket) -> Result<serde_json::Value> {
+    loop {
+        let size = unsafe { ark_net_meta(ticket.0, std::ptr::null_mut(), 0) };
+        if size == -2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            continue;
+        }
+        ensure!(size > 0 && size < 1024 * 1024, "浏览器网络请求失败。");
+        let mut bytes = vec![0; size as usize];
+        ensure!(
+            unsafe { ark_net_meta(ticket.0, bytes.as_mut_ptr(), bytes.len()) } == size,
+            "HTTP response metadata changed"
+        );
+        return Ok(serde_json::from_slice(&bytes)?);
+    }
+}
+fn read_error(ticket: &Ticket) -> Option<String> {
+    let size = unsafe { ark_net_meta(ticket.0, std::ptr::null_mut(), 0) };
+    if size <= 0 || size >= 1024 * 1024 {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
+    if unsafe { ark_net_meta(ticket.0, bytes.as_mut_ptr(), bytes.len()) } != size {
+        return None;
+    }
+    let meta: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    meta["error"].as_str().map(str::to_owned)
 }
 impl Response {
     pub fn error_for_status(self) -> Result<Self> {
@@ -97,7 +112,11 @@ impl Response {
                     continue;
                 }
                 if size < 0 {
-                    return Some((Err(anyhow::anyhow!("资源下载中断，请重试。")), None));
+                    let message = read_error(&ticket).map_or_else(
+                        || "资源下载中断，请重试。".to_owned(),
+                        |detail| format!("资源下载中断（{detail}），请重试。"),
+                    );
+                    return Some((Err(anyhow::anyhow!("{message}")), None));
                 }
                 if size == 0 {
                     return None;

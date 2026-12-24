@@ -459,10 +459,14 @@ impl Engine {
             )?;
         }
         self.store.pin(&version.base.files);
-        *self.version.write().await = Some(Arc::new(version));
+        let version = Arc::new(version);
+        *self.version.write().await = Some(version.clone());
         *self.update.lock().unwrap() = update;
         self.ready.store(true, Ordering::Release);
         job.phase(Phase::Ready, "准备完成", 1, 1, "");
+        if online && version.archives.is_some() {
+            self.refresh_historical_in_background(version);
+        }
         self.status().await
     }
 
@@ -470,6 +474,17 @@ impl Engine {
         if let Some(cancel) = self.update_check.lock().unwrap().take() {
             cancel.cancel();
         }
+    }
+
+    fn refresh_historical_in_background(self: &Arc<Self>, version: Arc<Version>) {
+        let Some(archives) = version.archives.clone() else {
+            return;
+        };
+        let cancel = self.cancel.child_token();
+        *self.update_check.lock().unwrap() = Some(cancel.clone());
+        tokio::spawn(async move {
+            let _ = archives.refresh_background(&cancel).await;
+        });
     }
 
     fn check_updates_in_background(self: &Arc<Self>, version: Arc<Version>) {
@@ -487,48 +502,58 @@ impl Engine {
                 }
             }
             .and_then(Manifest::normalize_bundle_names);
-            let check = engine.update_check.lock().unwrap();
-            if check.is_none() || cancel.is_cancelled() {
-                return;
+            {
+                let check = engine.update_check.lock().unwrap();
+                if check.is_none() || cancel.is_cancelled() {
+                    return;
+                }
             }
-            let mut update = engine.update.lock().unwrap();
-            update.checked_at = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0, |t| t.as_secs_f64());
-            match result {
-                Ok(manifest) => {
-                    update.official_version = Some(manifest.version.clone());
-                    update.official_client_version = Some(manifest.client_version.clone());
-                    let changed = manifest.version != source.version
-                        || manifest.client_version != source.client_version
-                        || manifest.entries != source.entries;
-                    if !crate::base_resources::supports_bundle_names(&manifest) {
-                        update.state = "unsupported".into();
-                        update.warning = "新资源的包名格式尚未适配，继续使用当前资料库。".into();
-                    } else if changed {
-                        let saved = artifacts::fingerprint(&manifest).and_then(|hash| {
-                            write_json(
-                                &engine.data.join("resource-manifest.json"),
-                                &(hash, &manifest),
-                            )
-                        });
-                        if let Err(error) = saved {
-                            update.error = Some(error.to_string());
+            {
+                let mut update = engine.update.lock().unwrap();
+                update.checked_at = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0.0, |t| t.as_secs_f64());
+                match result {
+                    Ok(manifest) => {
+                        update.official_version = Some(manifest.version.clone());
+                        update.official_client_version = Some(manifest.client_version.clone());
+                        let changed = manifest.version != source.version
+                            || manifest.client_version != source.client_version
+                            || manifest.entries != source.entries;
+                        if !crate::base_resources::supports_bundle_names(&manifest) {
+                            update.state = "unsupported".into();
+                            update.warning =
+                                "新资源的包名格式尚未适配，继续使用当前资料库。".into();
+                        } else if changed {
+                            let saved = artifacts::fingerprint(&manifest).and_then(|hash| {
+                                write_json(
+                                    &engine.data.join("resource-manifest.json"),
+                                    &(hash, &manifest),
+                                )
+                            });
+                            if let Err(error) = saved {
+                                update.error = Some(error.to_string());
+                            }
+                            update.state = "available".into();
+                            update.message =
+                                "发现新资源，可在资源来源处重新加载；下次启动也会更新。".into();
+                        } else {
+                            update.state = "latest".into();
+                            update.message = format!(
+                                "已检查{}资源，当前为该来源最新版本。",
+                                source.origin.name()
+                            );
                         }
-                        update.state = "available".into();
-                        update.message =
-                            "发现新资源，可在资源来源处重新加载；下次启动也会更新。".into();
-                    } else {
-                        update.state = "latest".into();
-                        update.message =
-                            format!("已检查{}资源，当前为该来源最新版本。", source.origin.name());
+                    }
+                    Err(error) => {
+                        update.state = "offline".into();
+                        update.error = Some(format!("{error:#}"));
+                        update.message = "暂未取得最新版本，继续使用已校验的资料库。".into();
                     }
                 }
-                Err(error) => {
-                    update.state = "offline".into();
-                    update.error = Some(format!("{error:#}"));
-                    update.message = "暂未取得最新版本，继续使用已校验的资料库。".into();
-                }
+            }
+            if let Some(archives) = version.archives.clone() {
+                let _ = archives.refresh_background(&cancel).await;
             }
         });
     }
@@ -583,6 +608,7 @@ impl Engine {
         let prepare_fonts = async {
             #[cfg(not(feature = "interface-export"))]
             crate::ui::fonts::prepare(
+                &self.data,
                 &Exporter {
                     source: source.clone(),
                     index: index.clone(),

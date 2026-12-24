@@ -125,22 +125,49 @@ impl Archive {
             "Historical table package too large"
         );
         let url = crate::source::https(&prts::storage(&file.info.file_hash, "")?)?;
-        let response = tokio::select! {biased;_=cancel.cancelled()=>return Err(crate::error::Error::Cancelled.into()),r=crate::source::client()?.get(url).timeout(Duration::from_secs(30)).send()=>r?.error_for_status()?};
-        let mut body = response.bytes_stream();
+        let client = crate::source::client()?;
         let mut bytes = Vec::new();
-        while let Some(chunk) = tokio::select! {biased;_=cancel.cancelled()=>return Err(crate::error::Error::Cancelled.into()),v=body.next()=>v}
-        {
-            let chunk = chunk?;
-            ensure!(
-                bytes.len() as u64 + chunk.len() as u64 <= file.info.file_size,
-                "Historical table download exceeds its declared size"
-            );
-            bytes.extend_from_slice(&chunk);
+        let mut last_error = None;
+        for attempt in 0..crate::source::DOWNLOAD_ATTEMPTS {
+            bytes.clear();
+            let result: Result<()> = async {
+                let response = tokio::select! {biased;_=cancel.cancelled()=>return Err(crate::error::Error::Cancelled.into()),r=client.get(url.clone()).timeout(Duration::from_secs(30)).send()=>r?.error_for_status()?};
+                let mut body = response.bytes_stream();
+                while let Some(chunk) = tokio::select! {biased;_=cancel.cancelled()=>return Err(crate::error::Error::Cancelled.into()),v=body.next()=>v}
+                {
+                    let chunk = chunk?;
+                    ensure!(
+                        bytes.len() as u64 + chunk.len() as u64 <= file.info.file_size,
+                        "Historical table download exceeds its declared size"
+                    );
+                    bytes.extend_from_slice(&chunk);
+                }
+                ensure!(
+                    bytes.len() as u64 == file.info.file_size,
+                    "Historical table download is incomplete"
+                );
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    last_error = None;
+                    break;
+                }
+                Err(error) => {
+                    if attempt + 1 >= crate::source::DOWNLOAD_ATTEMPTS
+                        || !crate::source::retryable_transfer_error(&error)
+                    {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                    crate::source::retry_delay(attempt, cancel).await?;
+                }
+            }
         }
-        ensure!(
-            bytes.len() as u64 == file.info.file_size,
-            "Historical table download is incomplete"
-        );
+        if let Some(error) = last_error {
+            return Err(error);
+        }
         let info = file.info.clone();
         let route = file.route.clone();
         let runtime = self.runtime.clone();

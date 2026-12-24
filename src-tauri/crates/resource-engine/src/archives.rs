@@ -364,7 +364,7 @@ pub struct Archive {
     online: bool,
     versions: OnceCell<Vec<prts::Version>>,
     search: Mutex<()>,
-    last: Mutex<Option<Arc<Snapshot>>>,
+    snapshots: Mutex<BTreeMap<u64, Arc<Snapshot>>>,
     protected: std::sync::Mutex<BTreeSet<String>>,
     notice: std::sync::Mutex<Option<String>>,
 }
@@ -376,7 +376,7 @@ impl Archive {
             online,
             versions: OnceCell::new(),
             search: Mutex::new(()),
-            last: Mutex::new(None),
+            snapshots: Mutex::new(BTreeMap::new()),
             protected: std::sync::Mutex::new(BTreeSet::new()),
             notice: std::sync::Mutex::new(None),
         })
@@ -420,9 +420,11 @@ impl Archive {
         version: &prts::Version,
         cancel: &CancellationToken,
     ) -> Result<Arc<Snapshot>> {
-        let mut last = self.last.lock().await;
-        if let Some(saved) = last.as_ref().filter(|s| s.version_id == version.id) {
-            return Ok(saved.clone());
+        {
+            let snapshots = self.snapshots.lock().await;
+            if let Some(saved) = snapshots.get(&version.id) {
+                return Ok(saved.clone());
+            }
         }
         ensure!(self.online, "历史索引尚未缓存，请联网后重试。");
         let manifest = prts::snapshot(version, Duration::from_secs(30), cancel)
@@ -480,7 +482,11 @@ impl Archive {
             routing,
             routing_sha256: identity,
         });
-        *last = Some(snapshot.clone());
+        let mut snapshots = self.snapshots.lock().await;
+        if snapshots.len() >= 4 {
+            snapshots.clear();
+        }
+        snapshots.insert(version.id, snapshot.clone());
         Ok(snapshot)
     }
     fn record_path(&self, query: &Lookup) -> Result<PathBuf> {
@@ -517,7 +523,7 @@ impl Archive {
         self.notice.lock().unwrap().clone()
     }
     pub async fn release_scan(&self) {
-        self.last.lock().await.take();
+        self.snapshots.lock().await.clear();
     }
     pub fn protect(&self, paths: &[PathBuf]) -> Result<()> {
         let mut protected = self.protected.lock().unwrap();
@@ -598,17 +604,46 @@ impl Archive {
         cancel: &CancellationToken,
         progress: impl Fn(usize, usize, &str),
     ) -> Result<BTreeMap<Lookup, Binding>> {
+        let result = self
+            .find_many_inner(queries, None, false, cancel, progress)
+            .await;
+        self.release_scan().await;
+        result
+    }
+    pub(crate) async fn find_many_cached_or_online(
+        &self,
+        queries: &BTreeSet<Lookup>,
+        exclude_res_version: Option<&str>,
+        keep_snapshots: bool,
+        cancel: &CancellationToken,
+        progress: impl Fn(usize, usize, &str),
+    ) -> Result<BTreeMap<Lookup, Binding>> {
+        let result = self
+            .find_many_inner(queries, exclude_res_version, true, cancel, progress)
+            .await;
+        if !keep_snapshots {
+            self.release_scan().await;
+        }
+        result
+    }
+    async fn find_many_inner(
+        &self,
+        queries: &BTreeSet<Lookup>,
+        exclude_res_version: Option<&str>,
+        prefer_cached: bool,
+        cancel: &CancellationToken,
+        progress: impl Fn(usize, usize, &str),
+    ) -> Result<BTreeMap<Lookup, Binding>> {
         let _search = self.search.lock().await;
         let mut result = BTreeMap::new();
         let mut pending = BTreeMap::new();
-        let versions = self.versions(cancel).await?;
-        let version_ids = versions.iter().map(|v| v.id).collect::<BTreeSet<_>>();
         for query in queries {
             let saved = self.cached_record(query)?;
-            if let Some(saved) = saved
-                .as_ref()
-                .filter(|r| !self.online || (r.complete && r.versions == version_ids))
-            {
+            // A verified historical binding already pins a playable archive version.
+            // Avoid re-downloading 36 MB routing manifests on every future hotfix.
+            if let Some(saved) = saved.as_ref().filter(|r| {
+                !self.online || (r.complete && r.binding.is_some()) || (prefer_cached && r.complete)
+            }) {
                 if let Some(binding) = &saved.binding {
                     result.insert(query.clone(), binding.clone());
                 }
@@ -618,6 +653,26 @@ impl Archive {
                 continue;
             }
             pending.insert(query.clone(), saved);
+        }
+        if pending.is_empty() {
+            return Ok(result);
+        }
+        let versions = self.versions(cancel).await?;
+        let version_ids = versions.iter().map(|v| v.id).collect::<BTreeSet<_>>();
+        pending.retain(|query, saved| {
+            if let Some(r) = saved
+                .as_ref()
+                .filter(|r| r.complete && r.versions == version_ids)
+            {
+                if let Some(binding) = &r.binding {
+                    result.insert(query.clone(), binding.clone());
+                }
+                return false;
+            }
+            true
+        });
+        if pending.is_empty() {
+            return Ok(result);
         }
         // Raw package history can exclude versions without opening their full
         // Unity indexes. Successful candidates are still bound and verified
@@ -654,6 +709,21 @@ impl Archive {
             crate::error::checkpoint(cancel)?;
             if pending.is_empty() {
                 break;
+            }
+            if exclude_res_version.is_some_and(|v| v == version.res_version) {
+                for saved in pending.values_mut() {
+                    let mut checked = saved
+                        .as_ref()
+                        .map(|r| r.versions.clone())
+                        .unwrap_or_default();
+                    checked.insert(version.id);
+                    *saved = Some(CachedBinding {
+                        versions: checked,
+                        binding: saved.as_ref().and_then(|r| r.binding.clone()),
+                        complete: false,
+                    });
+                }
+                continue;
             }
             let eligible = pending
                 .iter()
@@ -707,7 +777,6 @@ impl Archive {
                         binding: previous.and_then(|r| r.binding.clone()),
                         complete: false,
                     };
-                    write(&self.record_path(&query)?, saved.clone())?;
                     pending.insert(query, Some(saved));
                 }
             }
@@ -726,7 +795,6 @@ impl Archive {
                 },
             )?;
         }
-        self.release_scan().await;
         Ok(result)
     }
     pub async fn find_at(

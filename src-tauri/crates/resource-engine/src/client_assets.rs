@@ -387,10 +387,10 @@ impl ClientAssets {
             .prefix(".client-")
             .tempdir_in(parent)?;
         let payload = staging.path().join("payload");
-        let mut file = tokio::fs::File::create(&payload).await?;
         self.trace(name, TransferState::Downloading, Some(0), Some(false));
         #[cfg(not(target_os = "emscripten"))]
         {
+            let mut file = tokio::fs::File::create(&payload).await?;
             let done = Arc::new(AtomicU64::new(0));
             let mut parts = futures_util::stream::iter(meta.parts.clone()).map(|part| {
             let this = self.clone();
@@ -409,25 +409,54 @@ impl ClientAssets {
             while let Some(bytes) = parts.next().await {
                 file.write_all(&bytes?).await?;
             }
+            file.sync_all().await?;
         }
         #[cfg(target_os = "emscripten")]
         {
             let _slot = tokio::select! {biased;_=self.cancel.cancelled()=>return Err(Error::Cancelled.into()),s=self.slots.acquire()=>s?};
-            let response = tokio::select! {biased;_=self.cancel.cancelled()=>return Err(Error::Cancelled.into()),r=self.client.get(source::https(&meta.download)?).send()=>r?.error_for_status()?};
-            let mut stream = response.bytes_stream();
-            let mut count = 0u64;
-            while let Some(chunk) = tokio::select! {biased;_=self.cancel.cancelled()=>return Err(Error::Cancelled.into()),r=stream.next()=>r}
-            {
-                let bytes = chunk?;
-                count += bytes.len() as u64;
-                ensure!(count <= meta.size, "PRTS builtin exceeds declared size");
-                file.write_all(&bytes).await?;
-                self.trace(name, TransferState::Downloading, Some(count), Some(false));
+            let url = source::https(&meta.download)?;
+            let mut last_error = None;
+            for attempt in 0..source::DOWNLOAD_ATTEMPTS {
+                self.trace(name, TransferState::Downloading, Some(0), Some(false));
+                let result: Result<()> = async {
+                    let response = tokio::select! {biased;_=self.cancel.cancelled()=>return Err(Error::Cancelled.into()),r=self.client.get(url.clone()).send()=>r?.error_for_status()?};
+                    let mut stream = response.bytes_stream();
+                    let mut out = tokio::fs::File::create(&payload).await?;
+                    let mut count = 0u64;
+                    while let Some(chunk) = tokio::select! {biased;_=self.cancel.cancelled()=>return Err(Error::Cancelled.into()),r=stream.next()=>r}
+                    {
+                        let bytes = chunk?;
+                        count += bytes.len() as u64;
+                        ensure!(count <= meta.size, "PRTS builtin exceeds declared size");
+                        out.write_all(&bytes).await?;
+                        self.trace(name, TransferState::Downloading, Some(count), Some(false));
+                    }
+                    ensure!(count == meta.size, "Incomplete PRTS builtin file");
+                    out.sync_all().await?;
+                    Ok(())
+                }
+                .await;
+                match result {
+                    Ok(()) => {
+                        last_error = None;
+                        break;
+                    }
+                    Err(error) => {
+                        let _ = tokio::fs::remove_file(&payload).await;
+                        if attempt + 1 >= source::DOWNLOAD_ATTEMPTS
+                            || !source::retryable_transfer_error(&error)
+                        {
+                            return Err(error);
+                        }
+                        last_error = Some(error);
+                        source::retry_delay(attempt, &self.cancel).await?;
+                    }
+                }
             }
-            ensure!(count == meta.size, "Incomplete PRTS builtin file");
+            if let Some(error) = last_error {
+                return Err(error);
+            }
         }
-        file.sync_all().await?;
-        drop(file);
         self.trace(name, TransferState::Verifying, None, None);
         let this = self.clone();
         let target = destination.clone();

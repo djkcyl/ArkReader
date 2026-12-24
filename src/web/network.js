@@ -50,7 +50,8 @@ export function browserNetwork(module) {
             }
         } catch (error) {
           request.error = String(error);
-          request.meta ??= encode({ error: request.error });
+          if (!controller.signal.aborted) console.warn('Resource fetch interrupted:', url, error);
+          request.meta = encode({ error: request.error });
         } finally {
           request.done = true;
           clearTimeout(deadline);

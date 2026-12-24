@@ -20,7 +20,9 @@ impl Archive {
         store: &Arc<MediaStore>,
         job: &Arc<Progress>,
     ) -> Result<()> {
-        let inventory = self.inventory(job).await?;
+        // Use the verified local/embedded historical catalogue immediately so
+        // startup does not block on scanning newly published PRTS versions.
+        let inventory = self.inventory_cached();
         let discovery = inventory.merge(&mut base.metadata);
         job.extra(
             "historicalCatalogue",
@@ -126,9 +128,15 @@ impl Archive {
             return Ok(());
         }
         let mut found = self
-            .find_many(&queries, &job.cancel, |done, total, label| {
-                job.phase(Phase::History, "补齐历史剧情目录…", done, total, label)
-            })
+            .find_many_cached_or_online(
+                &queries,
+                Some(&index.source.version),
+                true,
+                &job.cancel,
+                |done, total, label| {
+                    job.phase(Phase::History, "补齐历史剧情目录…", done, total, label)
+                },
+            )
             .await?;
         job.extra(
             "unavailableHistoricalEntries",
@@ -152,8 +160,10 @@ impl Archive {
             .collect::<BTreeMap<_, _>>();
         if !alternatives.is_empty() {
             let entries = self
-                .find_many(
+                .find_many_cached_or_online(
                     &alternatives.values().cloned().collect(),
+                    Some(&index.source.version),
+                    true,
                     &job.cancel,
                     |done, total, label| {
                         job.phase(Phase::History, "查找官方活动入口图…", done, total, label)
@@ -172,6 +182,7 @@ impl Archive {
             job.extra("historicalActivityCovers", serde_json::json!(sources));
             found.extend(entries);
         }
+        self.release_scan().await;
         let mut catalog_index = index.as_ref().clone();
         for (q, id) in script_keys {
             if let Some(binding) = found.get(&q) {
@@ -180,83 +191,29 @@ impl Archive {
         }
         base.catalog = crate::catalog::build(&catalog_index, &base.metadata)?;
         drop(catalog_index);
-        let restored = base
-            .catalog
-            .stories
-            .iter()
-            .filter(|s| !index.stories.contains_key(&s.id))
-            .map(|s| s.id.clone())
+        // Individual historical story assets are resolved on demand by
+        // planning::plan when the user opens that story, rather than blocking
+        // startup to preflight every archived story.
+        let cover_jobs = covers
+            .into_iter()
+            .filter_map(|(group, q)| {
+                let binding = found.get(&q)?.clone();
+                base.catalog
+                    .groups
+                    .iter()
+                    .any(|g| g.id == group)
+                    .then_some((group, binding))
+            })
             .collect::<Vec<_>>();
-        if !restored.is_empty() {
-            let mut manifest = index.source.clone();
-            if !self.online {
-                manifest.base_url.clear();
-            }
-            let stories = crate::stories::Stories {
-                data: self.data.clone(),
-                index: index.clone(),
-                source: crate::source::Source::new(
-                    self.data.join("cache"),
-                    manifest,
-                    job.cancel.clone(),
-                )?
-                .with_progress(job.clone()),
-                archives: Some(self.clone()),
-                progress: Some(job.clone()),
-            };
-            let bindings = restored
-                .iter()
-                .map(|id| self.cached(&Lookup::Asset(format!("gamedata/story/{id}"))))
-                .collect::<Result<Vec<_>>>()?;
-            let identity = crate::artifacts::fingerprint(&(
-                &index.source.version,
-                &index.routing.sha256,
-                crate::script::Analyzer::revision(),
-                &restored,
-                bindings,
-            ))?;
-            let path = self
-                .data
-                .join("archives/preflight")
-                .join(format!("{identity}.json"));
-            let queries = if let Some(saved) = super::read::<BTreeSet<Lookup>>(&path) {
-                saved
-            } else {
-                let mut queries = BTreeSet::new();
-                for (n, id) in restored.iter().enumerate() {
-                    job.phase(Phase::History, "预检历史剧情依赖…", n, restored.len(), id);
-                    queries.extend(
-                        crate::planning::plan_index(&stories, id)
-                            .await?
-                            .recovery_queries(),
-                    );
-                }
-                super::write(&path, &queries)?;
-                queries
-            };
-            if !queries.is_empty() {
-                let found = self
-                    .find_many(&queries, &job.cancel, |done, total, label| {
-                        job.phase(Phase::History, "定位历史剧情素材…", done, total, label)
-                    })
-                    .await?;
-                job.extra(
-                    "unavailableHistoricalAssets",
-                    serde_json::json!(queries
-                        .iter()
-                        .filter(|q| !found.contains_key(*q))
-                        .collect::<Vec<_>>()),
-                );
-            }
-        }
-        for (group, q) in covers {
-            let Some(binding) = found.get(&q) else {
-                continue;
-            };
-            if !base.catalog.groups.iter().any(|g| g.id == group) {
-                continue;
-            }
-            job.phase(Phase::History, "准备历史章节封面…", 0, 1, &group);
+        let cover_total = cover_jobs.len();
+        for (done, (group, binding)) in cover_jobs.into_iter().enumerate() {
+            job.phase(
+                Phase::History,
+                "准备历史章节封面…",
+                done,
+                cover_total,
+                &group,
+            );
             let source = binding
                 .source(&self.data, job.cancel.clone(), self.online)?
                 .with_progress(job.clone());
@@ -291,6 +248,18 @@ impl Archive {
                 .insert(image.url.trim_start_matches('/').to_owned());
             base.covers.insert(group, image);
         }
+        Ok(())
+    }
+
+    pub async fn refresh_background(
+        self: &Arc<Self>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        if !self.online {
+            return Ok(());
+        }
+        let _ = self.inventory(None, cancel).await?;
+        self.release_scan().await;
         Ok(())
     }
 }

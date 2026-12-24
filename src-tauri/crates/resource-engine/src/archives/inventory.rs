@@ -6,6 +6,7 @@ use crate::{
     tables,
 };
 use anyhow::Result;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -239,55 +240,81 @@ impl Inventory {
     }
 }
 impl Archive {
-    pub async fn inventory(&self, job: &Arc<Progress>) -> Result<Inventory> {
+    pub(crate) fn inventory_cached(&self) -> Inventory {
         let path = self.data.join("archives/catalogue.json");
-        let mut inventory = read::<Inventory>(&path)
+        read::<Inventory>(&path)
             .filter(|r| r.schema == 1)
             .or_else(|| {
                 super::seed::<Inventory>(include_bytes!(
                     "../../assets/historical-catalogue.json.gz"
                 ))
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+    pub async fn inventory(
+        &self,
+        job: Option<&Arc<Progress>>,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Inventory> {
+        let path = self.data.join("archives/catalogue.json");
+        let mut inventory = self.inventory_cached();
         if !self.online {
             return Ok(inventory);
         }
-        let versions = self.versions(&job.cancel).await?;
-        if versions.iter().all(|v| inventory.visited.contains(&v.id)) {
+        let versions = self.versions(cancel).await?;
+        let unvisited = versions
+            .iter()
+            .filter(|v| !inventory.visited.contains(&v.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if unvisited.is_empty() {
             return Ok(inventory);
         }
         let (review_files, entry_files) = tokio::try_join!(
-            self.table_files("story_review_table", &job.cancel),
-            self.table_files("story_table", &job.cancel)
+            self.table_files("story_review_table", cancel),
+            self.table_files("story_table", cancel)
         )?;
-        for (n, version) in versions.iter().enumerate() {
-            crate::error::checkpoint(&job.cancel)?;
-            if inventory.visited.contains(&version.id) {
-                continue;
+        let total = unvisited.len();
+        let mut done = 0usize;
+        let mut fetched = futures_util::stream::iter(unvisited.into_iter().map(|version| {
+            let review_files = &review_files;
+            let entry_files = &entry_files;
+            async move {
+                crate::error::checkpoint(cancel)?;
+                let (reviews, entries) = tokio::try_join!(
+                    self.metadata(
+                        &version,
+                        "story_review_table",
+                        review_files,
+                        cancel,
+                        tables::review
+                    ),
+                    self.metadata(
+                        &version,
+                        "story_table",
+                        entry_files,
+                        cancel,
+                        tables::story_entries
+                    )
+                )?;
+                Ok::<_, anyhow::Error>((version, reviews, entries))
             }
-            job.phase(
-                Phase::History,
-                "核对历史剧情入口…",
-                n,
-                versions.len(),
-                &version.res_version,
-            );
-            let (reviews, entries) = tokio::try_join!(
-                self.metadata(
-                    version,
-                    "story_review_table",
-                    &review_files,
-                    &job.cancel,
-                    tables::review
-                ),
-                self.metadata(
-                    version,
-                    "story_table",
-                    &entry_files,
-                    &job.cancel,
-                    tables::story_entries
-                )
-            )?;
+        }))
+        .buffer_unordered(4);
+        let mut updated = false;
+        while let Some(item) = futures_util::StreamExt::next(&mut fetched).await {
+            crate::error::checkpoint(cancel)?;
+            let (version, reviews, entries) = item?;
+            done += 1;
+            if let Some(job) = job {
+                job.phase(
+                    Phase::History,
+                    "核对历史剧情入口…",
+                    done,
+                    total,
+                    &version.res_version,
+                );
+            }
             let stamp = Stamp {
                 time: version
                     .res_version
@@ -329,6 +356,9 @@ impl Archive {
                 }
             }
             inventory.visited.insert(version.id);
+            updated = true;
+        }
+        if updated {
             write(&path, &inventory)?;
         }
         Ok(inventory)

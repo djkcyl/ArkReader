@@ -56,8 +56,8 @@ async fn discover(version: &str, cancel: &CancellationToken) -> Result<Archive> 
         );
         before = Some(next);
     };
-    let mut files = BTreeMap::new();
-    for prefix in ["sharedassets", "globalgamemanagers", "resources"] {
+    let fetch_prefix = |prefix: &'static str| async move {
+        let mut found = BTreeMap::new();
         let mut after: Option<String> = None;
         loop {
             let mut url = source::https(&format!(
@@ -88,7 +88,7 @@ async fn discover(version: &str, cancel: &CancellationToken) -> Result<Archive> 
                     .as_str()
                     .context("PRTS 内置文件尚未归档完成。")?;
                 let size = row["size"].as_u64().context("PRTS builtin size missing")?;
-                files.insert(
+                found.insert(
                     name.into(),
                     File {
                         size,
@@ -108,7 +108,16 @@ async fn discover(version: &str, cancel: &CancellationToken) -> Result<Archive> 
                 }
             }
         }
-    }
+        Ok::<_, anyhow::Error>(found)
+    };
+    let (a, b, c) = tokio::try_join!(
+        fetch_prefix("sharedassets"),
+        fetch_prefix("globalgamemanagers"),
+        fetch_prefix("resources")
+    )?;
+    let mut files = a;
+    files.extend(b);
+    files.extend(c);
     ensure!(
         files.contains_key("globalgamemanagers.assets"),
         "PRTS 内置资源不完整。"
@@ -131,17 +140,13 @@ pub async fn load(
             a.version == version && artifacts::fingerprint(a).ok().as_ref() == Some(hash)
         })
         .map(|(_, a)| a);
+    if let Some(saved) = saved {
+        return Ok(saved);
+    }
     if !network {
-        return saved.context("请联网缓存内置 UI 和字体后再离线使用。");
+        anyhow::bail!("请联网缓存内置 UI 和字体后再离线使用。");
     }
-    match discover(version, cancel).await {
-        Ok(value) => {
-            write_json(path, &(artifacts::fingerprint(&value)?, &value))?;
-            Ok(value)
-        }
-        Err(error) => {
-            crate::error::checkpoint(cancel)?;
-            saved.ok_or(error)
-        }
-    }
+    let value = discover(version, cancel).await?;
+    write_json(path, &(artifacts::fingerprint(&value)?, &value))?;
+    Ok(value)
 }

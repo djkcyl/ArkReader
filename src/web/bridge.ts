@@ -33,6 +33,41 @@ export async function prepareWebApplication(report: (message: string) => void): 
   if (typeof workers?.register !== 'function')
     throw new WebEnvironmentError('unsupported', 'Service Worker 不可用');
   const base = new URL('./', location.href);
+  const current = document.querySelector<HTMLMetaElement>('meta[name="arkreader-build"]')?.content;
+  const checkBuild = async (): Promise<boolean> => {
+    const response = await fetch(new URL('build.json', base));
+    if (!response.ok) throw Error('无法读取网页版本，请重试。');
+    const { build } = await response.json();
+    if (build !== current) {
+      report('正在切换到新版…');
+      location.reload();
+      return false;
+    }
+    return true;
+  };
+  if (workers.controller) {
+    // A service worker already controls this page: verify the active cached
+    // build immediately and refresh the worker in the background so remote
+    // update checks never stall cold startup.
+    if (!(await checkBuild())) return false;
+    let reloading = false;
+    workers.addEventListener(
+      'controllerchange',
+      () => {
+        if (reloading || document.documentElement.dataset.arkreaderUi === 'ready') return;
+        reloading = true;
+        void checkBuild().catch(() => {
+          reloading = false;
+        });
+      },
+      { once: true },
+    );
+    void workers
+      .register(new URL('sw.js', base), { scope: base.pathname, updateViaCache: 'none' })
+      .then((registration) => registration.update())
+      .catch(() => {});
+    return true;
+  }
   report('正在检查网页更新…');
   let registration: ServiceWorkerRegistration;
   try {
@@ -48,7 +83,9 @@ export async function prepareWebApplication(report: (message: string) => void): 
       throw new WebEnvironmentError('restricted', 'Service Worker 注册受限');
     throw error;
   }
-  await registration.update().catch(() => {});
+  if (!registration.installing && !registration.waiting) {
+    await registration.update().catch(() => {});
+  }
   const candidate = registration.installing ?? registration.waiting ?? registration.active;
   if (candidate && !['activated', 'redundant'].includes(candidate.state)) {
     report('正在更新网页版…');
@@ -75,16 +112,7 @@ export async function prepareWebApplication(report: (message: string) => void): 
       workers.addEventListener('controllerchange', controlled);
       controlled();
     });
-  const response = await fetch(new URL('build.json', base));
-  if (!response.ok) throw Error('无法读取网页版本，请重试。');
-  const { build } = await response.json();
-  const current = document.querySelector<HTMLMetaElement>('meta[name="arkreader-build"]')?.content;
-  if (build !== current) {
-    report('正在切换到新版…');
-    location.reload();
-    return false;
-  }
-  return true;
+  return checkBuild();
 }
 
 export async function installWebBridge(): Promise<void> {

@@ -195,16 +195,68 @@ pub(crate) fn client() -> Result<Client> {
     Ok(Client::new())
 }
 
+pub(crate) const DOWNLOAD_ATTEMPTS: usize = 3;
+
+pub(crate) fn retryable_transfer_error(error: &anyhow::Error) -> bool {
+    if error.downcast_ref::<Error>().is_some() {
+        return false;
+    }
+    if error.downcast_ref::<std::io::Error>().is_some()
+        || error.downcast_ref::<serde_json::Error>().is_some()
+    {
+        return false;
+    }
+    #[cfg(not(target_os = "emscripten"))]
+    if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+        if let Some(status) = http.status() {
+            return status.is_server_error()
+                || status == reqwest::StatusCode::REQUEST_TIMEOUT
+                || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+        }
+        return true;
+    }
+    let text = format!("{error:#}");
+    if let Some(rest) = text.split("资源请求失败：HTTP ").nth(1) {
+        if let Some(code) = rest.get(..3).and_then(|s| s.parse::<u16>().ok()) {
+            return code >= 500 || code == 408 || code == 429;
+        }
+    }
+    true
+}
+
+pub(crate) async fn retry_delay(attempt: usize, cancel: &CancellationToken) -> Result<()> {
+    let delay = Duration::from_millis(250 * (1u64 << attempt.min(3)));
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(Error::Cancelled.into()),
+        _ = tokio::time::sleep(delay) => Ok(()),
+    }
+}
+
 pub(crate) async fn json(
     client: &Client,
     url: crate::net::Url,
     timeout: Duration,
     cancel: &CancellationToken,
 ) -> Result<Value> {
-    tokio::select! {biased;
-        _=cancel.cancelled()=>Err(Error::Cancelled.into()),
-        result=async {client.get(url).timeout(timeout).send().await?.error_for_status()?.json().await.context("无法读取资源清单。") }=>result,
+    let mut last_error = None;
+    for attempt in 0..DOWNLOAD_ATTEMPTS {
+        let result: Result<Value> = tokio::select! {biased;
+            _=cancel.cancelled()=>Err(Error::Cancelled.into()),
+            result=async {client.get(url.clone()).timeout(timeout).send().await?.error_for_status()?.json().await.context("无法读取资源清单。") }=>result,
+        };
+        match result {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if attempt + 1 >= DOWNLOAD_ATTEMPTS || !retryable_transfer_error(&error) {
+                    return Err(error);
+                }
+                last_error = Some(error);
+                retry_delay(attempt, cancel).await?;
+            }
+        }
     }
+    Err(last_error.unwrap_or_else(|| anyhow::anyhow!("无法读取资源清单。")))
 }
 
 #[derive(Serialize)]
@@ -520,33 +572,56 @@ impl Source {
         let archive_size = download
             .and_then(|row| row.archive_size)
             .unwrap_or(entry.total_size);
-        self.trace(name, TransferState::Downloading, Some(0), Some(false));
-        let response = tokio::select! {biased;_=self.cancelled.cancelled()=>return Err(Error::Cancelled.into()),response=self.client.get(url).send()=>response?.error_for_status()?};
-        let mut stream = response.bytes_stream();
-        let mut archive = tokio::fs::File::create(&archive_path).await?;
-        let mut downloaded = 0u64;
-        while let Some(chunk) = tokio::select! {biased;_=self.cancelled.cancelled()=>return Err(Error::Cancelled.into()),chunk=stream.next()=>chunk}
-        {
-            let chunk = chunk?;
-            downloaded += chunk.len() as u64;
-            ensure!(
-                downloaded <= archive_size,
-                "Resource download exceeds archive size"
-            );
-            archive.write_all(&chunk).await?;
-            self.trace(
-                name,
-                TransferState::Downloading,
-                Some(downloaded),
-                Some(false),
-            );
+        let mut last_error = None;
+        for attempt in 0..DOWNLOAD_ATTEMPTS {
+            self.trace(name, TransferState::Downloading, Some(0), Some(false));
+            let result: Result<()> = async {
+                let response = tokio::select! {biased;_=self.cancelled.cancelled()=>return Err(Error::Cancelled.into()),response=self.client.get(url.clone()).send()=>response?.error_for_status()?};
+                let mut stream = response.bytes_stream();
+                let mut archive = tokio::fs::File::create(&archive_path).await?;
+                let mut downloaded = 0u64;
+                while let Some(chunk) = tokio::select! {biased;_=self.cancelled.cancelled()=>return Err(Error::Cancelled.into()),chunk=stream.next()=>chunk}
+                {
+                    let chunk = chunk?;
+                    downloaded += chunk.len() as u64;
+                    ensure!(
+                        downloaded <= archive_size,
+                        "Resource download exceeds archive size"
+                    );
+                    archive.write_all(&chunk).await?;
+                    self.trace(
+                        name,
+                        TransferState::Downloading,
+                        Some(downloaded),
+                        Some(false),
+                    );
+                }
+                ensure!(
+                    downloaded == archive_size,
+                    "Resource download is incomplete"
+                );
+                archive.sync_all().await?;
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    last_error = None;
+                    break;
+                }
+                Err(error) => {
+                    let _ = tokio::fs::remove_file(&archive_path).await;
+                    if attempt + 1 >= DOWNLOAD_ATTEMPTS || !retryable_transfer_error(&error) {
+                        return Err(error);
+                    }
+                    last_error = Some(error);
+                    retry_delay(attempt, &self.cancelled).await?;
+                }
+            }
         }
-        ensure!(
-            downloaded == archive_size,
-            "Resource download is incomplete"
-        );
-        archive.sync_all().await?;
-        drop(archive);
+        if let Some(error) = last_error {
+            return Err(error);
+        }
         self.trace(name, TransferState::Verifying, None, None);
         let source = self.clone();
         let output = destination.clone();

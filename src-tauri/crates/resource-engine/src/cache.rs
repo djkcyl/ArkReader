@@ -161,6 +161,17 @@ impl Cache {
         cancel: &CancellationToken,
         expected_sha256: Option<&str>,
     ) -> Result<String> {
+        self.verify_inner(path, entry, cancel, expected_sha256, true)
+    }
+
+    fn verify_inner(
+        &self,
+        path: &Path,
+        entry: &Entry,
+        cancel: &CancellationToken,
+        expected_sha256: Option<&str>,
+        need_sha256: bool,
+    ) -> Result<String> {
         checkpoint(cancel)?;
         let stamp = Stamp::read(path)?;
         ensure!(
@@ -177,13 +188,16 @@ impl Cache {
             if value.stamp == stamp
                 && value.md5.eq_ignore_ascii_case(&entry.md5)
                 && value.expected_sha256.as_deref() == expected_sha256
+                && (!need_sha256 || !value.sha256.is_empty())
             {
                 return Ok(value.sha256.clone());
             }
         }
+        let check_md5 = entry.full_md5();
+        let compute_sha256 = need_sha256 || expected_sha256.is_some();
         let mut file = File::open(path)?;
-        let mut md5 = Md5::new();
-        let mut sha = Sha256::new();
+        let mut md5 = check_md5.map(|_| Md5::new());
+        let mut sha = compute_sha256.then(Sha256::new);
         let mut buffer = [0u8; 65536];
         loop {
             checkpoint(cancel)?;
@@ -191,20 +205,25 @@ impl Cache {
             if n == 0 {
                 break;
             }
-            md5.update(&buffer[..n]);
-            sha.update(&buffer[..n]);
+            if let Some(hasher) = md5.as_mut() {
+                hasher.update(&buffer[..n]);
+            }
+            if let Some(hasher) = sha.as_mut() {
+                hasher.update(&buffer[..n]);
+            }
         }
-        if entry
-            .full_md5()
-            .is_some_and(|expected| !format!("{:x}", md5.finalize()).eq_ignore_ascii_case(expected))
-        {
-            return Err(Error::Checksum(entry.name.clone()).into());
+        if let (Some(expected), Some(hasher)) = (check_md5, md5) {
+            if !format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected) {
+                return Err(Error::Checksum(entry.name.clone()).into());
+            }
         }
         ensure!(
             Stamp::read(path)? == stamp,
             "Resource changed during verification"
         );
-        let digest = format!("{:x}", sha.finalize());
+        let digest = sha
+            .map(|hasher| format!("{:x}", hasher.finalize()))
+            .unwrap_or_default();
         if expected_sha256.is_some_and(|expected| expected != digest) {
             return Err(Error::Checksum(entry.name.clone()).into());
         }
@@ -252,11 +271,12 @@ impl Cache {
             return Ok(None);
         }
         let valid = self
-            .verify(
+            .verify_inner(
                 &destination,
                 entry,
                 cancel,
                 receipt.as_ref().map(|r| r.sha256.as_str()),
+                false,
             )
             .is_ok();
         checkpoint(cancel)?;
